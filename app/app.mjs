@@ -1,0 +1,592 @@
+import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
+import System from 'system';
+
+const APP_ID = 'io.github.from4je.LavisAquarelle';
+const EXT_UUID = 'lavis-aquarelle-live@lavis-aquarelle';
+const SCHEMA_ID = 'org.gnome.shell.extensions.lavis-aquarelle-live';
+
+const IS_FR = GLib.get_language_names().some(l => l.toLowerCase().startsWith('fr'));
+const T = (en, fr) => (IS_FR ? fr : en);
+
+const PALETTES = [
+    {slug: 'aquarelle',  name: 'Aquarelle',  swatches: ['#2f6ee5', '#e89b5a', '#c95c48']},
+    {slug: 'sumie',      name: 'Sumi-e',     swatches: ['#525666', '#d9b355', '#8c8984']},
+    {slug: 'botanique',  name: 'Botanique',  swatches: ['#2e9678', '#77b887', '#c9a66b']},
+    {slug: 'cyanotype',  name: 'Cyanotype',  swatches: ['#1c6ec4', '#26b0c4', '#d4b578']},
+    {slug: 'crepuscule', name: 'Crépuscule', swatches: ['#7a48d6', '#d15a8e', '#e5b25c']},
+    {slug: 'sakura',     name: 'Sakura',     swatches: ['#e56b96', '#f0a68b', '#6bb078']},
+    {slug: 'boreal',     name: 'Boréal',     swatches: ['#23c496', '#2ea2d9', '#5a6ae0']},
+    {slug: 'carnet',     name: 'Carnet',     swatches: ['#a86232', '#d99844', '#c9a374']},
+    {slug: 'alphabet',   name: 'Alphabet',   swatches: ['#4285f4', '#ea4335', '#fbbc05', '#34a853']},
+];
+
+const MODES = [
+    {id: 'auto',  label: T('Auto (GNOME theme)', 'Auto (thème GNOME)')},
+    {id: 'solar', label: T('24h Solar Cycle', 'Cycle Solaire 24h')},
+    {id: 'dark',  label: T('Night', 'Nuit')},
+    {id: 'light', label: T('Day', 'Jour')},
+];
+
+function dataHome() {
+    return GLib.get_user_data_dir();
+}
+
+function loadExtensionSettings() {
+    const schemaDir = GLib.build_filenamev([dataHome(), 'gnome-shell', 'extensions', EXT_UUID, 'schemas']);
+    if (!GLib.file_test(GLib.build_filenamev([schemaDir, 'gschemas.compiled']), GLib.FileTest.EXISTS))
+        return null;
+    const src = Gio.SettingsSchemaSource.new_from_directory(
+        schemaDir, Gio.SettingsSchemaSource.get_default(), false
+    );
+    const schema = src.lookup(SCHEMA_ID, true);
+    if (!schema)
+        return null;
+    return new Gio.Settings({settings_schema: schema});
+}
+
+function runCmd(argv) {
+    try {
+        const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+        const [, stdout, stderr] = proc.communicate_utf8(null, null);
+        return {ok: proc.get_successful(), stdout: stdout || '', stderr: stderr || ''};
+    } catch (e) {
+        return {ok: false, stdout: '', stderr: String(e)};
+    }
+}
+
+function getExtensionState() {
+    const extDir = GLib.build_filenamev([dataHome(), 'gnome-shell', 'extensions', EXT_UUID]);
+    if (!GLib.file_test(extDir, GLib.FileTest.IS_DIR))
+        return {installed: false, discovered: false, enabled: false, state: 'MISSING'};
+
+    const res = runCmd(['gnome-extensions', 'info', EXT_UUID]);
+    if (!res.ok)
+        return {installed: true, discovered: false, enabled: false, state: 'NEEDS_RELOGIN'};
+
+    const enabled = /Enabled:\s*Yes/i.test(res.stdout);
+    const m = res.stdout.match(/State:\s*(\S+)/i);
+    return {installed: true, discovered: true, enabled, state: m ? m[1].toUpperCase() : 'UNKNOWN'};
+}
+
+function ensureExtensionEnabled() {
+    const info = getExtensionState();
+    if (!info.installed)
+        return info;
+    if (info.discovered && !info.enabled) {
+        runCmd(['gnome-extensions', 'enable', EXT_UUID]);
+        return getExtensionState();
+    }
+    if (!info.discovered) {
+        // Pre-register in org.gnome.shell enabled-extensions so Wayland activates it on next login
+        try {
+            const shellSettings = new Gio.Settings({schema_id: 'org.gnome.shell'});
+            const cur = shellSettings.get_strv('enabled-extensions');
+            if (!cur.includes(EXT_UUID)) {
+                cur.push(EXT_UUID);
+                shellSettings.set_strv('enabled-extensions', cur);
+            }
+        } catch (_e) {}
+    }
+    return info;
+}
+
+function syncStaticWallpaper(palIdx) {
+    const pal = PALETTES[palIdx];
+    if (!pal)
+        return;
+    try {
+        const bgSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+        const bgDir = GLib.build_filenamev([dataHome(), 'backgrounds', 'lavis-aquarelle']);
+        const lightPath = GLib.build_filenamev([bgDir, `lavis-${pal.slug}-jour.png`]);
+        const darkPath = GLib.build_filenamev([bgDir, `lavis-${pal.slug}-nuit.png`]);
+        if (GLib.file_test(lightPath, GLib.FileTest.EXISTS))
+            bgSettings.set_string('picture-uri', `file://${lightPath}`);
+        if (GLib.file_test(darkPath, GLib.FileTest.EXISTS))
+            bgSettings.set_string('picture-uri-dark', `file://${darkPath}`);
+    } catch (_e) {}
+}
+
+function openWebGLPreview() {
+    const htmlPath = GLib.build_filenamev([dataHome(), 'backgrounds', 'lavis-aquarelle', 'live-shader-preview.html']);
+    if (GLib.file_test(htmlPath, GLib.FileTest.EXISTS))
+        Gio.AppInfo.launch_default_for_uri(`file://${htmlPath}`, null);
+}
+
+// --- Fast headless CLI actions (for GNOME Desktop Actions / shortcuts) ---
+function handleCliFlags(argv) {
+    if (argv.includes('-h') || argv.includes('--help')) {
+        print('Usage: lavis-aquarelle-gnome [OPTION]');
+        print('  (no args)        Open the Lavis Aquarelle control window');
+        print('  --start          Enable and start the live GLSL wallpaper service');
+        print('  --stop           Switch to static wallpaper (0% GPU)');
+        print('  --toggle         Toggle live GLSL wallpaper on/off');
+        print('  --toggle-pause   Pause or resume live animation (0% GPU when paused)');
+        print('  --preview        Open the standalone browser WebGL preview');
+        return true;
+    }
+    if (argv.includes('--preview')) {
+        openWebGLPreview();
+        return true;
+    }
+    const settings = loadExtensionSettings();
+    if (argv.includes('--start')) {
+        ensureExtensionEnabled();
+        if (settings) {
+            settings.set_boolean('active', true);
+            settings.set_boolean('paused', false);
+            Gio.Settings.sync();
+        }
+        return true;
+    }
+    if (argv.includes('--stop')) {
+        if (settings) {
+            settings.set_boolean('active', false);
+            Gio.Settings.sync();
+        }
+        return true;
+    }
+    if (argv.includes('--toggle-pause')) {
+        if (settings) {
+            settings.set_boolean('paused', !settings.get_boolean('paused'));
+            Gio.Settings.sync();
+        }
+        return true;
+    }
+    if (argv.includes('--toggle')) {
+        if (settings) {
+            const next = !settings.get_boolean('active');
+            if (next)
+                ensureExtensionEnabled();
+            settings.set_boolean('active', next);
+            Gio.Settings.sync();
+        }
+        return true;
+    }
+    return false;
+}
+
+if (handleCliFlags(ARGV))
+    System.exit(0);
+
+// --- Native GTK4 / Libadwaita Control Center Application ---
+const SWATCH_CSS = PALETTES.flatMap((pal, pIdx) =>
+    pal.swatches.map((hex, sIdx) => `.lavis-sw-${pIdx}-${sIdx} { background-color: ${hex}; }`)
+).join('\n');
+
+const CSS = `
+button.lavis-palette-card {
+    padding: 10px 10px;
+    border-radius: 12px;
+    border: 1.5px solid alpha(@window_fg_color, 0.12);
+    background-color: alpha(@window_fg_color, 0.04);
+    background-image: none;
+    box-shadow: none;
+    transition: all 140ms ease;
+}
+button.lavis-palette-card:hover {
+    background-color: alpha(@window_fg_color, 0.09);
+    border-color: alpha(@accent_bg_color, 0.55);
+}
+button.lavis-palette-card.selected {
+    border-color: @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.18);
+}
+.lavis-swatch {
+    min-width: 13px;
+    min-height: 13px;
+    border-radius: 99px;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+}
+.lavis-palette-name {
+    font-size: 0.88em;
+    font-weight: 600;
+}
+.lavis-status-pill {
+    padding: 4px 11px;
+    border-radius: 99px;
+    font-size: 0.82em;
+    font-weight: 700;
+}
+.lavis-status-live {
+    background-color: alpha(@success_bg_color, 0.22);
+    color: @success_color;
+}
+.lavis-status-paused {
+    background-color: alpha(@warning_bg_color, 0.22);
+    color: @warning_color;
+}
+.lavis-status-off {
+    background-color: alpha(@window_fg_color, 0.10);
+    color: alpha(@window_fg_color, 0.72);
+}
+.lavis-slider-val {
+    font-feature-settings: "tnum";
+    opacity: 0.78;
+    min-width: 56px;
+}
+${SWATCH_CSS}
+`;
+
+const app = new Adw.Application({
+    application_id: APP_ID,
+    flags: Gio.ApplicationFlags.DEFAULT_FLAGS,
+});
+
+app.connect('activate', () => {
+    let win = app.active_window;
+    if (win) {
+        win.present();
+        return;
+    }
+
+    // Load custom CSS cleanly and set application icon
+    Gtk.Window.set_default_icon_name('lavis-aquarelle-gnome');
+    const cssProvider = new Gtk.CssProvider();
+    cssProvider.load_from_string(CSS);
+    Gtk.StyleContext.add_provider_for_display(
+        Gdk.Display.get_default(), cssProvider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    );
+
+    const settings = loadExtensionSettings();
+    let extInfo = ensureExtensionEnabled();
+
+    win = new Adw.ApplicationWindow({
+        application: app,
+        title: 'Lavis Aquarelle',
+        default_width: 540,
+        default_height: 820,
+    });
+
+    const toolbarView = new Adw.ToolbarView();
+    const header = new Adw.HeaderBar();
+    const titleWidget = new Adw.WindowTitle({
+        title: 'Lavis Aquarelle',
+        subtitle: T('Live GPU Watercolor Desktop', 'Fond d’écran aquarelle animé'),
+    });
+    header.set_title_widget(titleWidget);
+
+    const previewHtml = GLib.build_filenamev([dataHome(), 'backgrounds', 'lavis-aquarelle', 'live-shader-preview.html']);
+    const previewBtn = new Gtk.Button({
+        icon_name: 'web-browser-symbolic',
+        tooltip_text: T('Open WebGL browser preview', 'Ouvrir l’aperçu WebGL dans le navigateur'),
+        sensitive: GLib.file_test(previewHtml, GLib.FileTest.EXISTS),
+    });
+    previewBtn.connect('clicked', () => openWebGLPreview());
+    header.pack_start(previewBtn);
+
+    const resetBtn = new Gtk.Button({
+        icon_name: 'view-refresh-symbolic',
+        tooltip_text: T('Reset default settings', 'Réinitialiser les réglages par défaut'),
+    });
+    header.pack_end(resetBtn);
+    toolbarView.add_top_bar(header);
+
+    const outerBox = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL});
+
+    if (!settings || !extInfo.installed) {
+        const statusPage = new Adw.StatusPage({
+            icon_name: 'dialog-warning-symbolic',
+            title: T('Extension not installed', 'Extension non installée'),
+            description: T(
+                'Run ./install.sh from lavis-aquarelle-gnome to install the GNOME Shell shader extension.',
+                'Exécutez ./install.sh depuis lavis-aquarelle-gnome pour installer l’extension GNOME Shell.'
+            ),
+        });
+        outerBox.append(statusPage);
+        toolbarView.set_content(outerBox);
+        win.set_content(toolbarView);
+        win.present();
+        return;
+    }
+
+    // Banner if GNOME Wayland has not yet discovered the newly installed extension
+    const reloginBanner = new Adw.Banner({
+        title: T(
+            'Log out and log back in once so GNOME Wayland loads the live shader.',
+            'Déconnectez-vous puis reconnectez-vous une fois pour charger le shader sous GNOME Wayland.'
+        ),
+        button_label: T('WebGL Preview', 'Aperçu WebGL'),
+        revealed: !extInfo.discovered,
+    });
+    reloginBanner.connect('button-clicked', () => openWebGLPreview());
+    outerBox.append(reloginBanner);
+
+    const page = new Adw.PreferencesPage({vexpand: true});
+    outerBox.append(page);
+
+    // --- 1. Service status & main toggles ---
+    const groupService = new Adw.PreferencesGroup({
+        title: T('Live Wallpaper Service', 'Service fond d’écran animé'),
+    });
+    const statusPill = new Gtk.Label({valign: Gtk.Align.CENTER});
+    groupService.set_header_suffix(statusPill);
+    page.add(groupService);
+
+    let syncing = false;
+
+    const activeRow = new Adw.SwitchRow({
+        title: T('Live GLSL wallpaper', 'Fond animé actif (GLSL)'),
+        subtitle: T(
+            'Turn off to reveal the airy 1080p static wallpaper underneath (0% GPU)',
+            'Désactiver pour afficher le fond statique 1080p dessous (0 % GPU)'
+        ),
+        active: settings.get_boolean('active'),
+    });
+    activeRow.connect('notify::active', () => {
+        if (syncing) return;
+        const on = activeRow.active;
+        if (on)
+            extInfo = ensureExtensionEnabled();
+        settings.set_boolean('active', on);
+        refreshUi();
+    });
+    groupService.add(activeRow);
+
+    const playRow = new Adw.SwitchRow({
+        title: T('Motion active', 'Animation en mouvement'),
+        subtitle: T(
+            'Pause freezes the current watercolor frame at 0% GPU',
+            'En pause, la toile reste figée à 0 % GPU'
+        ),
+        active: !settings.get_boolean('paused'),
+    });
+    playRow.connect('notify::active', () => {
+        if (syncing) return;
+        settings.set_boolean('paused', !playRow.active);
+        refreshUi();
+    });
+    groupService.add(playRow);
+
+    const modeRow = new Adw.ComboRow({
+        title: T('Day / Night mode', 'Mode Jour / Nuit'),
+        model: Gtk.StringList.new(MODES.map(m => m.label)),
+    });
+    modeRow.connect('notify::selected', () => {
+        if (syncing) return;
+        const chosen = MODES[modeRow.selected];
+        if (chosen && settings.get_string('mode') !== chosen.id)
+            settings.set_string('mode', chosen.id);
+    });
+    groupService.add(modeRow);
+
+    // --- 2. Visual 3x3 Palette Grid ---
+    const groupPalettes = new Adw.PreferencesGroup({
+        title: T('Palettes', 'Palettes'),
+        description: T(
+            'Click any palette to switch the live desktop and static wallpaper instantly.',
+            'Cliquez une palette pour changer instantanément le bureau animé et le fond statique.'
+        ),
+    });
+    page.add(groupPalettes);
+
+    const flow = new Gtk.FlowBox({
+        selection_mode: Gtk.SelectionMode.NONE,
+        max_children_per_line: 3,
+        min_children_per_line: 3,
+        column_spacing: 8,
+        row_spacing: 8,
+        homogeneous: true,
+    });
+
+    const palButtons = [];
+    PALETTES.forEach((pal, idx) => {
+        const btn = new Gtk.Button({css_classes: ['lavis-palette-card']});
+        const box = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 6,
+            halign: Gtk.Align.CENTER,
+        });
+        const dots = new Gtk.Box({spacing: 5, halign: Gtk.Align.CENTER});
+        pal.swatches.forEach((_hex, sIdx) => {
+            const dot = new Gtk.Box({css_classes: ['lavis-swatch', `lavis-sw-${idx}-${sIdx}`]});
+            dots.append(dot);
+        });
+        const lbl = new Gtk.Label({label: pal.name, css_classes: ['lavis-palette-name']});
+        box.append(dots);
+        box.append(lbl);
+        btn.set_child(box);
+        btn.connect('clicked', () => {
+            settings.set_int('palette', idx);
+            if (settings.get_boolean('sync-static'))
+                syncStaticWallpaper(idx);
+        });
+        flow.append(btn);
+        palButtons.push(btn);
+    });
+    groupPalettes.add(flow);
+
+    // --- 3. Live Real-Time Sliders ---
+    const groupSliders = new Adw.PreferencesGroup({
+        title: T('Live Tuning', 'Réglages temps réel'),
+    });
+    page.add(groupSliders);
+
+    function addSliderRow(title, min, max, step, mark, fmt, onCommit) {
+        const row = new Adw.ActionRow({title});
+        const valLbl = new Gtk.Label({
+            css_classes: ['lavis-slider-val'],
+            xalign: 1.0,
+            valign: Gtk.Align.CENTER,
+        });
+        const scale = new Gtk.Scale({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            hexpand: false,
+            width_request: 220,
+            valign: Gtk.Align.CENTER,
+            draw_value: false,
+            adjustment: new Gtk.Adjustment({lower: min, upper: max, step_increment: step, page_increment: step * 2}),
+        });
+        scale.add_mark(mark, Gtk.PositionType.BOTTOM, null);
+        scale.connect('value-changed', () => {
+            const v = scale.get_value();
+            valLbl.label = fmt(v);
+            if (!syncing)
+                onCommit(v);
+        });
+        row.add_suffix(scale);
+        row.add_suffix(valLbl);
+        groupSliders.add(row);
+        return {
+            setValue: v => {
+                scale.set_value(v);
+                valLbl.label = fmt(v);
+            },
+        };
+    }
+
+    const speedCtrl = addSliderRow(
+        T('Parallax speed', 'Vitesse'), 0.2, 3.5, 0.1, 1.2,
+        v => `${(Math.round(v * 10) / 10).toFixed(1)}×`,
+        v => {
+            const q = Math.round(v * 10) / 10;
+            if (Math.abs(q - settings.get_double('speed')) >= 0.01)
+                settings.set_double('speed', q);
+        }
+    );
+    const zoomCtrl = addSliderRow(
+        T('Wash zoom', 'Zoom'), 0.6, 1.8, 0.05, 1.0,
+        v => `${(Math.round(v * 20) / 20).toFixed(2)}×`,
+        v => {
+            const q = Math.round(v * 20) / 20;
+            if (Math.abs(q - settings.get_double('zoom')) >= 0.005)
+                settings.set_double('zoom', q);
+        }
+    );
+    const airCtrl = addSliderRow(
+        T('Paper airiness', 'Aération'), 0.0, 1.0, 0.05, 0.5,
+        v => `${Math.round(v * 100)} %`,
+        v => {
+            const q = Math.round(v * 100) / 100;
+            if (Math.abs(q - settings.get_double('airiness')) >= 0.005)
+                settings.set_double('airiness', q);
+        }
+    );
+    const fpsCtrl = addSliderRow(
+        T('Frame rate', 'Fluidité'), 15, 60, 5, 30,
+        v => `${Math.round(v / 5) * 5} ${T('fps', 'ips')}`,
+        v => {
+            const q = Math.max(15, Math.min(60, Math.round(v / 5) * 5));
+            if (q !== settings.get_int('fps'))
+                settings.set_int('fps', q);
+        }
+    );
+
+    // --- 4. Desktop & Battery ---
+    const groupDesktop = new Adw.PreferencesGroup({
+        title: T('Desktop &amp; Battery', 'Bureau &amp; Batterie'),
+    });
+    page.add(groupDesktop);
+
+    const autoPauseRow = new Adw.SwitchRow({
+        title: T('Auto-pause when desktop is covered', 'Pause auto si une fenêtre couvre le bureau'),
+        subtitle: T('Drops GPU usage to 0% behind maximized or fullscreen windows', '0 % GPU derrière les fenêtres maximisées ou plein écran'),
+    });
+    settings.bind('pause-on-maximized', autoPauseRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+    groupDesktop.add(autoPauseRow);
+
+    const indicatorRow = new Adw.SwitchRow({
+        title: T('Top-bar quick menu', 'Menu rapide dans la barre supérieure'),
+        subtitle: T('Show the watercolor-drop indicator next to system icons', 'Affiche l’icône goutte d’aquarelle dans la barre supérieure'),
+    });
+    settings.bind('show-indicator', indicatorRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+    groupDesktop.add(indicatorRow);
+
+    const syncStaticRow = new Adw.SwitchRow({
+        title: T('Sync static 1080p wallpaper', 'Synchroniser le fond statique 1080p'),
+        subtitle: T('Keep GNOME static backgrounds aligned with the active palette', 'Aligne automatiquement le fond statique GNOME sur la palette active'),
+    });
+    settings.bind('sync-static', syncStaticRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+    groupDesktop.add(syncStaticRow);
+
+    function refreshUi() {
+        syncing = true;
+        try {
+            const active = settings.get_boolean('active');
+            const paused = settings.get_boolean('paused');
+            const palIdx = Math.max(0, Math.min(PALETTES.length - 1, settings.get_int('palette')));
+            const modeId = settings.get_string('mode');
+
+            activeRow.active = active;
+            playRow.active = !paused;
+            playRow.sensitive = active;
+
+            const mIdx = Math.max(0, MODES.findIndex(m => m.id === modeId));
+            modeRow.selected = mIdx;
+
+            palButtons.forEach((b, i) => {
+                if (i === palIdx) b.add_css_class('selected');
+                else b.remove_css_class('selected');
+            });
+
+            speedCtrl.setValue(settings.get_double('speed'));
+            zoomCtrl.setValue(settings.get_double('zoom'));
+            airCtrl.setValue(settings.get_double('airiness'));
+            fpsCtrl.setValue(settings.get_int('fps'));
+
+            reloginBanner.revealed = !extInfo.discovered;
+
+            statusPill.remove_css_class('lavis-status-live');
+            statusPill.remove_css_class('lavis-status-paused');
+            statusPill.remove_css_class('lavis-status-off');
+            statusPill.add_css_class('lavis-status-pill');
+
+            if (!extInfo.discovered) {
+                statusPill.label = T('Relogin required', 'Reconnexion requise');
+                statusPill.add_css_class('lavis-status-paused');
+            } else if (!active) {
+                statusPill.label = T('Static · 0% GPU', 'Statique · 0 % GPU');
+                statusPill.add_css_class('lavis-status-off');
+            } else if (paused) {
+                statusPill.label = T('Paused · 0% GPU', 'En pause · 0 % GPU');
+                statusPill.add_css_class('lavis-status-paused');
+            } else {
+                statusPill.label = T('Active · GPU GLSL', 'Actif · GPU GLSL');
+                statusPill.add_css_class('lavis-status-live');
+            }
+        } finally {
+            syncing = false;
+        }
+    }
+
+    resetBtn.connect('clicked', () => {
+        settings.set_boolean('active', true);
+        settings.set_boolean('paused', false);
+        settings.set_double('speed', 1.2);
+        settings.set_double('zoom', 1.0);
+        settings.set_double('airiness', 0.5);
+        settings.set_int('fps', 30);
+    });
+
+    settings.connect('changed', () => refreshUi());
+    refreshUi();
+
+    toolbarView.set_content(outerBox);
+    win.set_content(toolbarView);
+    win.present();
+});
+
+app.run([]);

@@ -7,6 +7,7 @@ A real-time GPU **GLSL organic watercolor live wallpaper** extension and **airy 
 ## Features
 
 - **Real-time GPU GLSL watercolor shader** — double-domain-warped sculpted watercolor clouds with selective capillary drying rims (*cernes*), wet-in-wet diffusion, optical glazing, and **4-direction parallax** gliding across fine stationary cold-press cotton paper.
+- **Native GNOME Control App (searchable from GNOME Overview)** — press `Super` and search **"Lavis Aquarelle"** to launch, toggle, or tune the live wallpaper service from a native GTK4 / Libadwaita window, with right-click quick actions (*Start*, *Pause/Resume*, *Static 0% GPU*, *WebGL Preview*) and CLI flags.
 - **Native GNOME top-bar setup utility** — quick popover menu right in your top panel with:
   - Instant **Live / Static** switch and **Motion Pause** toggle (0% GPU when off or frozen)
   - All **9 paired Light & Dark palettes** with color swatches (stays open on click for effortless live comparison)
@@ -17,7 +18,24 @@ A real-time GPU **GLSL organic watercolor live wallpaper** extension and **airy 
 - **Airy high-contrast static 1080p wallpapers** — optional standalone 1-core Python generator producing all 18 paired Light & Dark PNGs (~55–60% bare cotton paper) plus GNOME Appearance & 24h Solar XML entries, automatically kept in sync with your active palette.
 - **Standalone WebGL preview** — open `preview/live-shader-preview.html` in any browser to test the shader live before installing.
 
-## Top-Bar Quick Setup
+## GNOME Search App & Top-Bar Quick Setup
+
+Press `Super` and search **Lavis Aquarelle** (or *watercolor / wallpaper / fond d'écran animé*) to open the native GTK4 / Libadwaita control app, or right-click its icon in GNOME Overview / Dash for instant actions:
+
+<p align="center">
+  <img src="docs/preview-app.png" alt="Lavis Aquarelle Native GTK4 / Libadwaita Control App" width="420" />
+</p>
+
+You can also control the live service directly from a terminal or custom GNOME keyboard shortcut:
+
+```bash
+lavis-aquarelle-gnome                 # Open the control app (and enable the extension)
+lavis-aquarelle-gnome --start         # Start the live GLSL wallpaper service
+lavis-aquarelle-gnome --toggle-pause  # Freeze / resume motion (0% GPU when paused)
+lavis-aquarelle-gnome --stop          # Switch to airy static 1080p wallpaper (0% GPU)
+lavis-aquarelle-gnome --toggle        # Toggle live GLSL wallpaper on/off
+lavis-aquarelle-gnome --preview       # Open standalone browser WebGL preview
+```
 
 ![Lavis Aquarelle Native Top-Bar Setup Menu on GNOME Shell 50](docs/preview-dark.png)
 
@@ -49,7 +67,7 @@ cd lavis-aquarelle-gnome
 ./install.sh
 ```
 
-Log out and log back in once so GNOME Shell Wayland discovers and activates the extension. The watercolor-drop icon will appear in the top bar.
+Log out and log back in once so GNOME Shell Wayland discovers and activates the extension. The **Lavis Aquarelle** app is immediately searchable in GNOME Overview (`Super`), and the watercolor-drop icon will appear in the top bar.
 
 ### 2. Live Extension + All 18 Airy Static 1080p Wallpapers
 
@@ -68,8 +86,8 @@ python3 scripts/generate_wallpapers.py --collections aquarelle boreal alphabet -
 ### Uninstall
 
 ```bash
-./uninstall.sh          # remove extension only
-./uninstall.sh --all    # remove extension + static wallpapers
+./uninstall.sh          # remove extension and GNOME launcher app
+./uninstall.sh --all    # also remove static wallpapers and GNOME background XML
 ```
 
 ## Notes

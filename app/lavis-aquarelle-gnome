@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/lavis-aquarelle-gnome"
+exec gjs -m "$APP_DIR/app.mjs" "$@"

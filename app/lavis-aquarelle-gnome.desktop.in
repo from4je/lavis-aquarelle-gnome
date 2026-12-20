@@ -1,0 +1,37 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Lavis Aquarelle
+GenericName=Live Watercolor Wallpaper
+GenericName[fr]=Fond d'écran aquarelle animé
+Comment=Launch and configure the Lavis Aquarelle live GLSL desktop wallpaper
+Comment[fr]=Lancer et régler le fond d'écran aquarelle animé (shader GLSL temps réel)
+Keywords=lavis;aquarelle;watercolor;wallpaper;shader;live;animated;gnome;background;desktop;service;
+Keywords[fr]=lavis;aquarelle;fond;ecran;anime;service;bureau;shader;arriere-plan;gnome;
+Exec=@BIN_PATH@
+Icon=lavis-aquarelle-gnome
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+StartupNotify=true
+StartupWMClass=io.github.from4je.LavisAquarelle
+Actions=start;pause;stop;preview;
+
+[Desktop Action start]
+Name=Start Live Wallpaper
+Name[fr]=Activer le fond animé
+Exec=@BIN_PATH@ --start
+
+[Desktop Action pause]
+Name=Pause / Resume Motion
+Name[fr]=Pause / Reprendre l'animation
+Exec=@BIN_PATH@ --toggle-pause
+
+[Desktop Action stop]
+Name=Switch to Static Wallpaper (0% GPU)
+Name[fr]=Passer en fond statique (0 % GPU)
+Exec=@BIN_PATH@ --stop
+
+[Desktop Action preview]
+Name=Open Browser WebGL Preview
+Name[fr]=Ouvrir l'aperçu WebGL
+Exec=@BIN_PATH@ --preview

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d172c"/>
+      <stop offset="55%" stop-color="#132242"/>
+      <stop offset="100%" stop-color="#1b2d52"/>
+    </linearGradient>
+    <linearGradient id="wash-blue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="wash-warm" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#d95b43"/>
+      <stop offset="55%" stop-color="#f2994a"/>
+      <stop offset="100%" stop-color="#f8c86a"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="8" y="8" width="112" height="112" rx="26"/>
+    </clipPath>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <g clip-path="url(#tile)">
+    <!-- Soft organic cobalt watercolor cloud (left/top) -->
+    <path d="M-10,48 C18,14 54,18 72,44 C88,68 62,102 22,106 C-6,108 -22,74 -10,48 Z"
+          fill="url(#wash-blue)" opacity="0.72"/>
+    <!-- Warm sunlit apricot/terracotta watercolor cloud (right/bottom) -->
+    <path d="M46,62 C64,34 106,24 128,50 C142,70 126,118 86,122 C54,124 34,82 46,62 Z"
+          fill="url(#wash-warm)" opacity="0.82"/>
+    <!-- Luminous translucent overlap drop center -->
+    <path d="M64,26 C52,46 36,64 36,80 A28,28 0 0 0 92,80 C92,64 76,46 64,26 Z"
+          fill="#ffffff" opacity="0.18"/>
+    <path d="M64,32 C54,49 41,65 41,79 A23,23 0 0 0 87,79 C87,65 74,49 64,32 Z"
+          fill="none" stroke="#ffffff" stroke-width="3.2" stroke-opacity="0.82"/>
+  </g>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
+</svg>
