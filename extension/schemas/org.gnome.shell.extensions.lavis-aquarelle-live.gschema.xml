@@ -33,6 +33,39 @@
       <summary>Day / Night mode</summary>
       <description>auto follows GNOME color-scheme, dark forces Night, light forces Day, solar smoothly follows the 24h clock.</description>
     </key>
+    <key name="motion" type="s">
+      <default>'parallax'</default>
+      <choices>
+        <choice value="parallax"/>
+        <choice value="orbit"/>
+      </choices>
+      <summary>Motion style</summary>
+      <description>parallax drifts 4 watercolor cloud planes in 4 directions; orbit revolves 16 3D watercolor plumes around a tilted central vertical axis.</description>
+    </key>
+    <key name="orbit-tilt" type="d">
+      <default>26.0</default>
+      <range min="0.0" max="62.0"/>
+      <summary>3D orbit axis tilt</summary>
+      <description>Forward inclination of the central vertical orbital axis toward the viewer in degrees (0°–62°).</description>
+    </key>
+    <key name="orbit-roll" type="d">
+      <default>-10.0</default>
+      <range min="-30.0" max="30.0"/>
+      <summary>3D orbit axis roll</summary>
+      <description>Diagonal cant of the 3D orbital plane in degrees (-30° to +30°).</description>
+    </key>
+    <key name="orbit-depth" type="d">
+      <default>1.15</default>
+      <range min="0.2" max="1.6"/>
+      <summary>3D orbit perspective depth</summary>
+      <description>Strength of 3D perspective and near/far parallax (0.2 = subtle, 1.15 = sculpted 3D, 1.6 = dramatic).</description>
+    </key>
+    <key name="orbit-spread" type="d">
+      <default>1.05</default>
+      <range min="0.6" max="1.6"/>
+      <summary>3D orbit ring spread</summary>
+      <description>Radius multiplier of the 3 concentric orbital rings around the central axis (0.6×–1.6×).</description>
+    </key>
     <key name="speed" type="d">
       <default>1.2</default>
       <range min="0.2" max="4.0"/>

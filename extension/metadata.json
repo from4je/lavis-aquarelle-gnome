@@ -1,7 +1,7 @@
 {
   "uuid": "lavis-aquarelle-live@lavis-aquarelle",
   "name": "Lavis Aquarelle Live Wallpaper",
-  "description": "Real-time GPU GLSL organic watercolor live wallpaper for GNOME with 4-direction parallax over stationary cotton paper, 9 paired Light/Dark palettes, 24h solar cycle, smart maximized-window GPU pause, and top-bar quick controls.",
+  "description": "Real-time GPU GLSL organic watercolor live wallpaper for GNOME with 4-direction parallax and 3D tilted-axis orbit over stationary cotton paper, 9 paired Light/Dark palettes, 24h solar cycle, smart maximized-window GPU pause, and top-bar quick controls.",
   "url": "https://github.com/from4je/lavis-aquarelle-gnome",
   "shell-version": [
     "48",
@@ -9,5 +9,5 @@
     "50"
   ],
   "settings-schema": "org.gnome.shell.extensions.lavis-aquarelle-live",
-  "version": 5
+  "version": 6
 }

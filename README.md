@@ -26,12 +26,15 @@ A real-time GPU **GLSL organic watercolor live wallpaper** extension, native **G
 
 ## Features
 
-- **Real-time GPU GLSL watercolor shader (adaptive resolution & refresh rate)** — adapts natively to **1080p, 1440p, 4K, 5K, and ultrawide** displays with **15–240 fps** presets plus **`Auto (VSync)`** (locks directly to your monitor's hardware refresh rate via `Clutter.Timeline`: 60–240+ Hz / VRR), double-domain-warped sculpted watercolor clouds, selective capillary drying rims (*cernes*), and **4-direction parallax** across controllable cold-press cotton paper (`0–100%` grain).
+- **Real-time GPU GLSL watercolor shader (2 motion modes, adaptive resolution & refresh rate)** — adapts natively to **1080p, 1440p, 4K, 5K, and ultrawide** displays with **15–240 fps** presets plus **`Auto (VSync)`** (locks directly to your monitor's hardware refresh rate via `Clutter.Timeline`: 60–240+ Hz / VRR), double-domain-warped sculpted watercolor clouds, selective capillary drying rims (*cernes*), and controllable cold-press cotton paper (`0–100%` grain):
+  - **4D Parallax** — 4 layered watercolor planes drifting smoothly along 4 distinct directions across stationary cotton paper.
+  - **3D Orbit (tilted central axis)** — 16 sculptural watercolor plumes orbiting across 3 concentric Keplerian rings around a central vertical axis tilted toward the viewer, with real 3D perspective, back-to-front depth sorting, aerial depth-of-field, and live **3D Tilt**, **Axis Roll**, **3D Depth**, and **Orbit Spread** sliders.
 - **Native GNOME Control App (searchable from GNOME Overview)** — press `Super` and search **"Lavis Aquarelle"** to launch, toggle, or tune the live wallpaper service from a native GTK4 / Libadwaita window, with right-click quick actions (*Start*, *Pause/Resume*, *Static 0% GPU*, *WebGL Preview*) and CLI flags.
 - **Native GNOME top-bar setup utility** — quick popover menu right in your top panel with:
   - Instant **Live / Static** switch and **Motion Pause** toggle (0% GPU when off or frozen)
   - All **9 paired Light & Dark palettes** with color swatches (stays open on click for effortless live comparison)
   - **Day / Night / Auto / 24h Solar Cycle** modes with smooth crossfades
+  - **Motion** switcher (**4D Parallax** / **3D Orbit**) with contextual **3D Tilt**, **Axis Roll**, **3D Depth**, and **Orbit Spread** sliders
   - Real-time **Speed**, **Zoom**, **Paper Airiness**, **Paper Grain (0–100%)**, **GPU Quality (50–100%)**, and **Frame Rate (15–240 fps & Auto VSync)** sliders
   - Automatic **English / French** localization based on system locale
 - **Ultra-efficient GPU & battery engine** — uniform-fed palette GLSL shader with C¹-seamless 2×2 cloud lattice (>2.3× faster at native res, >3.6× faster at default 75% GPU quality), zero per-frame GSettings lookups, per-monitor smart GPU pause behind maximized, fullscreen, or side-by-side tiled windows (0% GPU), full sleep when GNOME's Reduce Motion is active, and preserved watercolor phase across screen lock/unlock.
@@ -54,6 +57,7 @@ lavis-aquarelle-gnome --start         # Start the live GLSL wallpaper service
 lavis-aquarelle-gnome --toggle-pause  # Freeze / resume motion (0% GPU when paused)
 lavis-aquarelle-gnome --stop          # Switch to airy static wallpaper (0% GPU)
 lavis-aquarelle-gnome --toggle        # Toggle live GLSL wallpaper on/off
+lavis-aquarelle-gnome --motion orbit  # Switch motion mode (parallax or orbit)
 lavis-aquarelle-gnome --preview       # Open standalone browser WebGL preview
 ```
 

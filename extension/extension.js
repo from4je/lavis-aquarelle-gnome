@@ -14,9 +14,15 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 import {
+    ORBIT_DIR_UNIFORM_NAMES,
+    ORBIT_GLSL_CODE,
+    ORBIT_GLSL_DECLARATIONS,
+    ORBIT_PLUME_COUNT,
+    ORBIT_POS_UNIFORM_NAMES,
     PALETTE_UNIFORM_NAMES,
     WATERCOLOR_GLSL_CODE,
     WATERCOLOR_GLSL_DECLARATIONS,
+    createOrbitProjector,
     resolvePaletteVec4s,
 } from './shader.js';
 
@@ -65,6 +71,11 @@ const MODES = [
     {id: 'solar', short: T('Solar 24h', 'Solaire 24h'), label: T('24h Solar Cycle', 'Cycle Solaire 24h')},
     {id: 'dark',  short: T('Night', 'Nuit'),            label: T('Night', 'Nuit')},
     {id: 'light', short: T('Day', 'Jour'),              label: T('Day', 'Jour')},
+];
+
+const MOTIONS = [
+    {id: 'parallax', short: T('4D Parallax', 'Parallaxe 4D'), label: T('4D Parallax (drifting washes)', 'Parallaxe 4D (plans dérivants)')},
+    {id: 'orbit',    short: T('3D Orbit', 'Orbite 3D'),       label: T('3D Orbit (tilted central axis)', 'Orbite 3D (axe central incliné)')},
 ];
 
 // Menu items that stay open on click so users can live-compare palettes, modes, and toggles seamlessly
@@ -156,6 +167,84 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
             const vecs = resolvePaletteVec4s(paletteIndex, darkMix, this._palScratch);
             for (let i = 0; i < 14; i++)
                 this.set_uniform_float(this._palLocs[i], 4, vecs[i]);
+        }
+
+        this.queue_repaint();
+    }
+});
+
+const WatercolorOrbitEffect = GObject.registerClass(
+class WatercolorOrbitEffect extends Shell.GLSLEffect {
+    _init(params) {
+        super._init(params);
+        this._timeLoc = this.get_uniform_location('u_time');
+        this._aspectLoc = this.get_uniform_location('u_aspect');
+        this._darkLoc = this.get_uniform_location('u_dark');
+        this._zoomLoc = this.get_uniform_location('u_zoom');
+        this._airinessLoc = this.get_uniform_location('u_airiness');
+        this._grainLoc = this.get_uniform_location('u_grain');
+        this._palLocs = PALETTE_UNIFORM_NAMES.map(name => this.get_uniform_location(name));
+        this._posLocs = ORBIT_POS_UNIFORM_NAMES.map(name => this.get_uniform_location(name));
+        this._dirLocs = ORBIT_DIR_UNIFORM_NAMES.map(name => this.get_uniform_location(name));
+
+        this._u1 = [0.0];
+        this._palScratch = Array.from({length: 14}, () => [0.0, 0.0, 0.0, 0.0]);
+        this._lastAspect = -1;
+        this._lastDark = -1;
+        this._lastPalette = -1;
+        this._lastZoom = -1;
+        this._lastAir = -1;
+        this._lastGrain = -1;
+    }
+
+    vfunc_build_pipeline() {
+        this.add_glsl_snippet(
+            Cogl.SnippetHook.FRAGMENT,
+            ORBIT_GLSL_DECLARATIONS,
+            ORBIT_GLSL_CODE,
+            true
+        );
+    }
+
+    _set1f(loc, v) {
+        this._u1[0] = v;
+        this.set_uniform_float(loc, 1, this._u1);
+    }
+
+    updateUniforms(orbitTime, aspect, darkMix, paletteIndex, zoom, airiness, grain, posVecs, dirVecs) {
+        this._set1f(this._timeLoc, orbitTime);
+
+        if (aspect !== this._lastAspect) {
+            this._lastAspect = aspect;
+            this._set1f(this._aspectLoc, aspect);
+        }
+        if (zoom !== this._lastZoom) {
+            this._lastZoom = zoom;
+            this._set1f(this._zoomLoc, zoom);
+        }
+        if (airiness !== this._lastAir) {
+            this._lastAir = airiness;
+            this._set1f(this._airinessLoc, airiness);
+        }
+        if (grain !== this._lastGrain) {
+            this._lastGrain = grain;
+            this._set1f(this._grainLoc, grain);
+        }
+
+        const darkChanged = Math.abs(darkMix - this._lastDark) > 0.0005;
+        const palChanged = paletteIndex !== this._lastPalette;
+        if (darkChanged || palChanged) {
+            this._lastDark = darkMix;
+            this._lastPalette = paletteIndex;
+            this._set1f(this._darkLoc, darkMix);
+            const vecs = resolvePaletteVec4s(paletteIndex, darkMix, this._palScratch);
+            for (let i = 0; i < 14; i++)
+                this.set_uniform_float(this._palLocs[i], 4, vecs[i]);
+        }
+
+        for (let i = 0; i < ORBIT_PLUME_COUNT; i++) {
+            this.set_uniform_float(this._posLocs[i], 4, posVecs[i]);
+            this.set_uniform_float(this._dirLocs[i], 4, dirVecs[i]);
         }
 
         this.queue_repaint();
@@ -286,6 +375,26 @@ class LavisIndicator extends PanelMenu.Button {
         }
         this.menu.addMenuItem(this._modeSub);
 
+        this._motionSub = new PopupMenu.PopupSubMenuMenuItem(T('Motion', 'Mouvement'));
+        this._motionHint = new St.Label({
+            style_class: 'lavis-sub-hint',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._motionSub.insert_child_at_index(
+            this._motionHint,
+            this._motionSub.get_n_children() - 1
+        );
+
+        this._motionItems = [];
+        for (const m of MOTIONS) {
+            const item = new StayOpenMenuItem(m.label, () => {
+                this._settings.set_string('motion', m.id);
+            });
+            this._motionSub.menu.addMenuItem(item);
+            this._motionItems.push({id: m.id, item});
+        }
+        this.menu.addMenuItem(this._motionSub);
+
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
         this._speedCtrl = this._addSlider(
@@ -313,6 +422,42 @@ class LavisIndicator extends PanelMenu.Button {
                 const q = Math.round(v * 100) / 100;
                 if (Math.abs(q - this._ext._cfg.airiness) >= 0.005)
                     this._settings.set_double('airiness', q);
+            }
+        );
+        this._orbitTiltCtrl = this._addSlider(
+            T('3D orbit tilt', 'Inclinaison 3D'), 0.0, 62.0, 26.0,
+            v => `${Math.round(v)}°`,
+            v => {
+                const q = Math.round(v);
+                if (Math.abs(q - this._ext._cfg.orbitTilt) >= 0.5)
+                    this._settings.set_double('orbit-tilt', q);
+            }
+        );
+        this._orbitRollCtrl = this._addSlider(
+            T('Axis roll', 'Biais de l’axe'), -30.0, 30.0, -10.0,
+            v => `${Math.round(v)}°`,
+            v => {
+                const q = Math.round(v);
+                if (Math.abs(q - this._ext._cfg.orbitRoll) >= 0.5)
+                    this._settings.set_double('orbit-roll', q);
+            }
+        );
+        this._orbitDepthCtrl = this._addSlider(
+            T('3D depth', 'Relief 3D'), 0.2, 1.6, 1.15,
+            v => (Math.round(v * 20) / 20).toFixed(2),
+            v => {
+                const q = Math.round(v * 20) / 20;
+                if (Math.abs(q - this._ext._cfg.orbitDepth) >= 0.01)
+                    this._settings.set_double('orbit-depth', q);
+            }
+        );
+        this._orbitSpreadCtrl = this._addSlider(
+            T('Orbit spread', 'Ouverture orbitale'), 0.6, 1.6, 1.05,
+            v => `${(Math.round(v * 20) / 20).toFixed(2)}×`,
+            v => {
+                const q = Math.round(v * 20) / 20;
+                if (Math.abs(q - this._ext._cfg.orbitSpread) >= 0.01)
+                    this._settings.set_double('orbit-spread', q);
             }
         );
         this._grainCtrl = this._addSlider(
@@ -354,6 +499,10 @@ class LavisIndicator extends PanelMenu.Button {
             this._settings.set_double('grain', 0.15);
             this._settings.set_double('render-scale', 0.75);
             this._settings.set_int('fps', 30);
+            this._settings.set_double('orbit-tilt', 26.0);
+            this._settings.set_double('orbit-roll', -10.0);
+            this._settings.set_double('orbit-depth', 1.15);
+            this._settings.set_double('orbit-spread', 1.05);
         });
         this.menu.addMenuItem(resetItem);
 
@@ -421,6 +570,7 @@ class LavisIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(item);
 
         return {
+            item,
             setValue: val => {
                 if (dragging)
                     return;
@@ -475,9 +625,26 @@ class LavisIndicator extends PanelMenu.Button {
                 );
             }
 
+            const motionObj = MOTIONS.find(m => m.id === cfg.motion) || MOTIONS[0];
+            const isOrbit = motionObj.id === 'orbit';
+            this._motionHint.text = motionObj.short;
+            for (const entry of this._motionItems) {
+                entry.item.setOrnament(
+                    entry.id === motionObj.id ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE
+                );
+            }
+
             this._speedCtrl.setValue(cfg.speed);
             this._zoomCtrl.setValue(cfg.zoom);
             this._airCtrl.setValue(cfg.airiness);
+            this._orbitTiltCtrl.setValue(cfg.orbitTilt);
+            this._orbitRollCtrl.setValue(cfg.orbitRoll);
+            this._orbitDepthCtrl.setValue(cfg.orbitDepth);
+            this._orbitSpreadCtrl.setValue(cfg.orbitSpread);
+            this._orbitTiltCtrl.item.visible = isOrbit;
+            this._orbitRollCtrl.item.visible = isOrbit;
+            this._orbitDepthCtrl.item.visible = isOrbit;
+            this._orbitSpreadCtrl.item.visible = isOrbit;
             this._grainCtrl.setValue(cfg.grain);
             this._scaleCtrl.setValue(cfg.renderScale);
             this._fpsCtrl.setValue(fpsToIndex(cfg.fps));
@@ -500,6 +667,7 @@ export default class LavisAquarelleLiveExtension extends Extension {
         this._bgSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
         this._actors = [];
         this._effects = [];
+        this._orbitProjector = createOrbitProjector();
         this._indicator = null;
         this._timeSec = _savedTimeSec;
         this._lastTickUs = GLib.get_monotonic_time();
@@ -569,7 +737,7 @@ export default class LavisAquarelleLiveExtension extends Extension {
             if (key === 'active')
                 this._syncActorVisibility();
 
-            if (key === 'render-scale') {
+            if (key === 'render-scale' || key === 'motion') {
                 this._rebuildActors();
                 if (this._indicator)
                     this._indicator.syncFromSettings();
@@ -653,6 +821,7 @@ export default class LavisAquarelleLiveExtension extends Extension {
             this._settingsChangedId = 0;
         }
         this._destroyActors();
+        this._orbitProjector = null;
         this._bgSettings = null;
         this._ifaceSettings = null;
         this._settings = null;
@@ -666,6 +835,11 @@ export default class LavisAquarelleLiveExtension extends Extension {
             pauseOnMaximized: s.get_boolean('pause-on-maximized'),
             palette: s.get_int('palette'),
             mode: s.get_string('mode'),
+            motion: s.get_string('motion'),
+            orbitTilt: s.get_double('orbit-tilt'),
+            orbitRoll: s.get_double('orbit-roll'),
+            orbitDepth: s.get_double('orbit-depth'),
+            orbitSpread: s.get_double('orbit-spread'),
             speed: s.get_double('speed'),
             zoom: s.get_double('zoom'),
             airiness: s.get_double('airiness'),
@@ -685,6 +859,11 @@ export default class LavisAquarelleLiveExtension extends Extension {
         case 'pause-on-maximized': this._cfg.pauseOnMaximized = s.get_boolean('pause-on-maximized'); break;
         case 'palette': this._cfg.palette = s.get_int('palette'); break;
         case 'mode': this._cfg.mode = s.get_string('mode'); break;
+        case 'motion': this._cfg.motion = s.get_string('motion'); break;
+        case 'orbit-tilt': this._cfg.orbitTilt = s.get_double('orbit-tilt'); break;
+        case 'orbit-roll': this._cfg.orbitRoll = s.get_double('orbit-roll'); break;
+        case 'orbit-depth': this._cfg.orbitDepth = s.get_double('orbit-depth'); break;
+        case 'orbit-spread': this._cfg.orbitSpread = s.get_double('orbit-spread'); break;
         case 'speed': this._cfg.speed = s.get_double('speed'); break;
         case 'zoom': this._cfg.zoom = s.get_double('zoom'); break;
         case 'airiness': this._cfg.airiness = s.get_double('airiness'); break;
@@ -866,14 +1045,32 @@ export default class LavisAquarelleLiveExtension extends Extension {
 
     _pushUniformsNow(forceAllMonitors = false) {
         const cfg = this._cfg;
+        const isOrbit = cfg.motion === 'orbit';
+        let orbitTime = 0.0;
+        let orbitState = null;
+        if (isOrbit && this._orbitProjector && this._effects.length > 0) {
+            orbitTime = this._timeSec * 0.50;
+            orbitState = this._orbitProjector.update(
+                orbitTime, cfg.orbitTilt, cfg.orbitRoll, cfg.orbitDepth, cfg.orbitSpread
+            );
+        }
+
         for (let i = 0; i < this._effects.length; i++) {
             const item = this._effects[i];
             if (!forceAllMonitors && cfg.pauseOnMaximized && this._occludedMonitors.has(item.monitorIndex))
                 continue;
-            item.effect.updateUniforms(
-                this._timeSec, item.aspect, this._currentDark,
-                cfg.palette, cfg.zoom, cfg.airiness, cfg.grain
-            );
+            if (item.isOrbit && orbitState) {
+                item.effect.updateUniforms(
+                    orbitTime, item.aspect, this._currentDark,
+                    cfg.palette, cfg.zoom, cfg.airiness, cfg.grain,
+                    orbitState.posVecs, orbitState.dirVecs
+                );
+            } else {
+                item.effect.updateUniforms(
+                    this._timeSec, item.aspect, this._currentDark,
+                    cfg.palette, cfg.zoom, cfg.airiness, cfg.grain
+                );
+            }
         }
     }
 
@@ -906,13 +1103,14 @@ export default class LavisAquarelleLiveExtension extends Extension {
                 visible: active,
                 style: 'background-color: #0b111e;',
             });
-            const effect = new WatercolorShaderEffect();
+            const isOrbit = this._cfg.motion === 'orbit';
+            const effect = isOrbit ? new WatercolorOrbitEffect() : new WatercolorShaderEffect();
             actor.add_effect(effect);
             bgGroup.add_child(actor);
             bgGroup.set_child_above_sibling(actor, null);
             const aspect = monitor.width / Math.max(monitor.height, 1);
             this._actors.push(actor);
-            this._effects.push({effect, aspect, monitorIndex: mIdx});
+            this._effects.push({effect, aspect, monitorIndex: mIdx, isOrbit});
         }
         this._pushUniformsNow(true);
         if (hadTimeline)

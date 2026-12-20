@@ -52,6 +52,11 @@ const MODES = [
     {id: 'light', label: T('Day', 'Jour')},
 ];
 
+const MOTIONS = [
+    {id: 'parallax', label: T('4D Parallax (drifting washes)', 'Parallaxe 4D (plans dérivants)')},
+    {id: 'orbit',    label: T('3D Orbit (tilted central axis)', 'Orbite 3D (axe central incliné)')},
+];
+
 function dataHome() {
     return GLib.get_user_data_dir();
 }
@@ -187,6 +192,7 @@ function handleCliFlags(argv) {
         print('  --stop           Switch to static wallpaper (0% GPU)');
         print('  --toggle         Toggle live GLSL wallpaper on/off');
         print('  --toggle-pause   Pause or resume live animation (0% GPU when paused)');
+        print('  --motion MODE    Switch motion style: parallax or orbit');
         print('  --preview        Open the standalone browser WebGL preview');
         return true;
     }
@@ -195,6 +201,15 @@ function handleCliFlags(argv) {
         return true;
     }
     const settings = loadExtensionSettings();
+    const motionFlagIdx = argv.indexOf('--motion');
+    if (motionFlagIdx >= 0) {
+        const chosen = argv[motionFlagIdx + 1];
+        if (settings && (chosen === 'parallax' || chosen === 'orbit')) {
+            settings.set_string('motion', chosen);
+            Gio.Settings.sync();
+        }
+        return true;
+    }
     if (argv.includes('--start')) {
         ensureExtensionEnabled();
         if (settings) {
@@ -435,6 +450,18 @@ app.connect('activate', () => {
     });
     groupService.add(modeRow);
 
+    const motionRow = new Adw.ComboRow({
+        title: T('Motion style', 'Style de mouvement'),
+        model: Gtk.StringList.new(MOTIONS.map(m => m.label)),
+    });
+    motionRow.connect('notify::selected', () => {
+        if (syncing) return;
+        const chosen = MOTIONS[motionRow.selected];
+        if (chosen && settings.get_string('motion') !== chosen.id)
+            settings.set_string('motion', chosen.id);
+    });
+    groupService.add(motionRow);
+
     // --- 2. Visual 3x3 Palette Grid ---
     const groupPalettes = new Adw.PreferencesGroup({
         title: T('Palettes', 'Palettes'),
@@ -481,13 +508,23 @@ app.connect('activate', () => {
     });
     groupPalettes.add(flow);
 
-    // --- 3. Live Real-Time Sliders ---
+    // --- 3. 3D Orbit Sliders (shown when Motion == 3D Orbit) ---
+    const groupOrbit = new Adw.PreferencesGroup({
+        title: T('3D Orbit Geometry', 'Géométrie Orbite 3D'),
+        description: T(
+            'Tune the tilted central vertical axis, perspective depth, and orbital ring opening.',
+            'Règle l’inclinaison de l’axe vertical central, la perspective 3D et l’ouverture des anneaux.'
+        ),
+    });
+    page.add(groupOrbit);
+
+    // --- 4. Live Real-Time Sliders ---
     const groupSliders = new Adw.PreferencesGroup({
         title: T('Live Tuning', 'Réglages temps réel'),
     });
     page.add(groupSliders);
 
-    function addSliderRow(title, min, max, step, mark, fmt, onCommit) {
+    function addSliderRow(title, min, max, step, mark, fmt, onCommit, targetGroup = groupSliders) {
         const row = new Adw.ActionRow({title});
         const valLbl = new Gtk.Label({
             css_classes: ['lavis-slider-val'],
@@ -511,7 +548,7 @@ app.connect('activate', () => {
         });
         row.add_suffix(scale);
         row.add_suffix(valLbl);
-        groupSliders.add(row);
+        targetGroup.add(row);
         return {
             setValue: v => {
                 scale.set_value(v);
@@ -520,8 +557,49 @@ app.connect('activate', () => {
         };
     }
 
+    const orbitTiltCtrl = addSliderRow(
+        T('3D axis tilt', 'Inclinaison 3D'), 0.0, 62.0, 1.0, 26.0,
+        v => `${Math.round(v)}°`,
+        v => {
+            const q = Math.round(v);
+            if (Math.abs(q - settings.get_double('orbit-tilt')) >= 0.5)
+                settings.set_double('orbit-tilt', q);
+        },
+        groupOrbit
+    );
+    const orbitRollCtrl = addSliderRow(
+        T('Axis roll', 'Biais de l’axe'), -30.0, 30.0, 1.0, -10.0,
+        v => `${Math.round(v)}°`,
+        v => {
+            const q = Math.round(v);
+            if (Math.abs(q - settings.get_double('orbit-roll')) >= 0.5)
+                settings.set_double('orbit-roll', q);
+        },
+        groupOrbit
+    );
+    const orbitDepthCtrl = addSliderRow(
+        T('3D depth', 'Relief 3D'), 0.2, 1.6, 0.05, 1.15,
+        v => (Math.round(v * 20) / 20).toFixed(2),
+        v => {
+            const q = Math.round(v * 20) / 20;
+            if (Math.abs(q - settings.get_double('orbit-depth')) >= 0.01)
+                settings.set_double('orbit-depth', q);
+        },
+        groupOrbit
+    );
+    const orbitSpreadCtrl = addSliderRow(
+        T('Orbit spread', 'Ouverture orbitale'), 0.6, 1.6, 0.05, 1.05,
+        v => `${(Math.round(v * 20) / 20).toFixed(2)}×`,
+        v => {
+            const q = Math.round(v * 20) / 20;
+            if (Math.abs(q - settings.get_double('orbit-spread')) >= 0.01)
+                settings.set_double('orbit-spread', q);
+        },
+        groupOrbit
+    );
+
     const speedCtrl = addSliderRow(
-        T('Parallax speed', 'Vitesse'), 0.2, 3.5, 0.1, 1.2,
+        T('Animation speed', 'Vitesse'), 0.2, 3.5, 0.1, 1.2,
         v => `${(Math.round(v * 10) / 10).toFixed(1)}×`,
         v => {
             const q = Math.round(v * 10) / 10;
@@ -620,12 +698,28 @@ app.connect('activate', () => {
                 scaleCtrl.setValue(settings.get_double('render-scale'));
             if (!key || key === 'fps')
                 fpsCtrl.setValue(fpsToIndex(settings.get_int('fps')));
+            if (!key || key === 'orbit-tilt')
+                orbitTiltCtrl.setValue(settings.get_double('orbit-tilt'));
+            if (!key || key === 'orbit-roll')
+                orbitRollCtrl.setValue(settings.get_double('orbit-roll'));
+            if (!key || key === 'orbit-depth')
+                orbitDepthCtrl.setValue(settings.get_double('orbit-depth'));
+            if (!key || key === 'orbit-spread')
+                orbitSpreadCtrl.setValue(settings.get_double('orbit-spread'));
 
             if (!key || key === 'mode') {
                 const modeId = settings.get_string('mode');
                 const mIdx = Math.max(0, MODES.findIndex(m => m.id === modeId));
                 if (modeRow.selected !== mIdx)
                     modeRow.selected = mIdx;
+            }
+
+            if (!key || key === 'motion') {
+                const motionId = settings.get_string('motion');
+                const moIdx = Math.max(0, MOTIONS.findIndex(m => m.id === motionId));
+                if (motionRow.selected !== moIdx)
+                    motionRow.selected = moIdx;
+                groupOrbit.visible = (motionId === 'orbit');
             }
 
             if (!key || key === 'palette') {
@@ -683,6 +777,10 @@ app.connect('activate', () => {
         settings.set_double('grain', 0.15);
         settings.set_double('render-scale', 0.75);
         settings.set_int('fps', 30);
+        settings.set_double('orbit-tilt', 26.0);
+        settings.set_double('orbit-roll', -10.0);
+        settings.set_double('orbit-depth', 1.15);
+        settings.set_double('orbit-spread', 1.05);
     });
 
     settings.connect('changed', (_s, key) => refreshUi(key));

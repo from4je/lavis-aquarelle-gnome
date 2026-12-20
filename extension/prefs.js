@@ -27,6 +27,11 @@ const MODES = [
     {id: 'light', label: T('Day', 'Jour')},
 ];
 
+const MOTIONS = [
+    {id: 'parallax', label: T('4D Parallax (drifting watercolor planes)', 'Parallaxe 4D (plans aquarelle dérivants)')},
+    {id: 'orbit',    label: T('3D Orbit (tilted central vertical axis)', 'Orbite 3D (axe central vertical incliné)')},
+];
+
 export default class LavisAquarellePrefs extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
@@ -41,8 +46,8 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         const groupAppearance = new Adw.PreferencesGroup({
             title: T('Appearance &amp; Palette', 'Ambiance &amp; Palette'),
             description: T(
-                'Real-time GPU GLSL watercolor shader with 4-direction parallax over stationary cotton paper.',
-                'Shader GLSL temps réel en parallaxe 4 directions sur papier coton fixe.'
+                'Real-time GPU GLSL watercolor shader in 4-direction parallax or tilted 3D orbit over stationary cotton paper.',
+                'Shader GLSL temps réel en parallaxe 4 directions ou orbite 3D inclinée sur papier coton fixe.'
             ),
         });
         page.add(groupAppearance);
@@ -89,6 +94,109 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         });
         groupAppearance.add(modeRow);
 
+        const currentMotion = settings.get_string('motion');
+        const motionIdx = Math.max(0, MOTIONS.findIndex(m => m.id === currentMotion));
+        const motionRow = new Adw.ComboRow({
+            title: T('Motion style', 'Style de mouvement'),
+            model: Gtk.StringList.new(MOTIONS.map(m => m.label)),
+            selected: motionIdx,
+        });
+        motionRow.connect('notify::selected', () => {
+            const chosen = MOTIONS[motionRow.selected];
+            if (chosen && settings.get_string('motion') !== chosen.id)
+                settings.set_string('motion', chosen.id);
+        });
+        groupAppearance.add(motionRow);
+
+        // --- 3D Orbit Sliders (contextual when Motion == 3D Orbit) ---
+        const groupOrbit = new Adw.PreferencesGroup({
+            title: T('3D Orbit Geometry', 'Géométrie Orbite 3D'),
+            description: T(
+                'Control the tilted central axis, perspective depth, and orbital ring opening in real time.',
+                'Règle en direct l’inclinaison de l’axe central, la perspective 3D et l’ouverture des anneaux.'
+            ),
+            visible: currentMotion === 'orbit',
+        });
+        page.add(groupOrbit);
+
+        function addOrbitSlider(title, subtitle, key, min, max, step, mark, fmt, quantize) {
+            const row = new Adw.ActionRow({title, subtitle});
+            const valLbl = new Gtk.Label({
+                xalign: 1.0,
+                valign: Gtk.Align.CENTER,
+                width_chars: 6,
+            });
+            const scale = new Gtk.Scale({
+                orientation: Gtk.Orientation.HORIZONTAL,
+                width_request: 200,
+                valign: Gtk.Align.CENTER,
+                draw_value: false,
+                adjustment: new Gtk.Adjustment({
+                    lower: min, upper: max, step_increment: step, page_increment: step * 2,
+                    value: settings.get_double(key),
+                }),
+            });
+            scale.add_mark(mark, Gtk.PositionType.BOTTOM, null);
+            let syncing = false;
+            const syncVal = () => {
+                syncing = true;
+                const v = settings.get_double(key);
+                scale.set_value(v);
+                valLbl.label = fmt(v);
+                syncing = false;
+            };
+            syncVal();
+            scale.connect('value-changed', () => {
+                const v = scale.get_value();
+                valLbl.label = fmt(v);
+                if (!syncing) {
+                    const q = quantize(v);
+                    if (Math.abs(q - settings.get_double(key)) >= step * 0.25)
+                        settings.set_double(key, q);
+                }
+            });
+            settings.connect(`changed::${key}`, syncVal);
+            row.add_suffix(scale);
+            row.add_suffix(valLbl);
+            groupOrbit.add(row);
+        }
+
+        addOrbitSlider(
+            T('3D axis tilt', 'Inclinaison 3D'),
+            T('Tilt the central vertical axis toward you (0°–62°)', 'Incline l’axe vertical central vers l’utilisateur (0°–62°)'),
+            'orbit-tilt', 0.0, 62.0, 1.0, 26.0,
+            v => `${Math.round(v)}°`,
+            v => Math.round(v)
+        );
+        addOrbitSlider(
+            T('Axis roll', 'Biais de l’axe'),
+            T('Diagonal artistic angle of the orbital plane (-30° to +30°)', 'Angle diagonal du plan orbital (-30° à +30°)'),
+            'orbit-roll', -30.0, 30.0, 1.0, -10.0,
+            v => `${Math.round(v)}°`,
+            v => Math.round(v)
+        );
+        addOrbitSlider(
+            T('3D perspective depth', 'Relief 3D'),
+            T('Perspective proximity and near/far parallax contrast', 'Force de la perspective et du parallaxe proche/lointain'),
+            'orbit-depth', 0.2, 1.6, 0.05, 1.15,
+            v => (Math.round(v * 20) / 20).toFixed(2),
+            v => Math.round(v * 20) / 20
+        );
+        addOrbitSlider(
+            T('Orbit spread', 'Ouverture orbitale'),
+            T('Radius of the 3 concentric rings around the center', 'Rayon des 3 anneaux concentriques autour du centre'),
+            'orbit-spread', 0.6, 1.6, 0.05, 1.05,
+            v => `${(Math.round(v * 20) / 20).toFixed(2)}×`,
+            v => Math.round(v * 20) / 20
+        );
+
+        settings.connect('changed::motion', () => {
+            const m = settings.get_string('motion');
+            const idx = Math.max(0, MOTIONS.findIndex(item => item.id === m));
+            motionRow.selected = idx;
+            groupOrbit.visible = (m === 'orbit');
+        });
+
         // --- Composition & Motion ---
         const groupMotion = new Adw.PreferencesGroup({
             title: T('Composition &amp; Animation', 'Composition &amp; Animation'),
@@ -96,7 +204,7 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         page.add(groupMotion);
 
         const speedRow = new Adw.SpinRow({
-            title: T('Parallax speed', 'Vitesse du parallaxe'),
+            title: T('Animation speed', 'Vitesse de l’animation'),
             subtitle: T('1.2 = calm desktop drift, 2.0 = lively', '1.2 = calme bureau, 2.0 = dynamique'),
             digits: 1,
             adjustment: new Gtk.Adjustment({
