@@ -63,13 +63,54 @@ function getExtensionState() {
     if (!GLib.file_test(extDir, GLib.FileTest.IS_DIR))
         return {installed: false, discovered: false, enabled: false, state: 'MISSING'};
 
-    const res = runCmd(['gnome-extensions', 'info', EXT_UUID]);
-    if (!res.ok)
+    // Fast <1ms D-Bus query to GNOME Shell (avoids spawning gnome-extensions subprocess!)
+    try {
+        const reply = Gio.DBus.session.call_sync(
+            'org.gnome.Shell.Extensions',
+            '/org/gnome/Shell/Extensions',
+            'org.gnome.Shell.Extensions',
+            'GetExtensionInfo',
+            new GLib.Variant('(s)', [EXT_UUID]),
+            new GLib.VariantType('(a{sv})'),
+            Gio.DBusCallFlags.NONE,
+            500,
+            null
+        );
+        const dict = reply.get_child_value(0).recursiveUnpack();
+        if (dict && Object.keys(dict).length > 0) {
+            const st = Number(dict.state ?? 0);
+            // GNOME Shell ExtensionState: 1 = ACTIVE / ENABLED, 2 = INACTIVE / DISABLED
+            return {installed: true, discovered: true, enabled: st === 1, state: st === 1 ? 'ACTIVE' : 'INACTIVE'};
+        }
         return {installed: true, discovered: false, enabled: false, state: 'NEEDS_RELOGIN'};
+    } catch (_e) {
+        // Fallback when GNOME Shell D-Bus is unavailable (e.g. headless / non-GNOME env)
+        const res = runCmd(['gnome-extensions', 'info', EXT_UUID]);
+        if (!res.ok)
+            return {installed: true, discovered: false, enabled: false, state: 'NEEDS_RELOGIN'};
+        const enabled = /Enabled:\s*Yes/i.test(res.stdout);
+        const m = res.stdout.match(/State:\s*(\S+)/i);
+        return {installed: true, discovered: true, enabled, state: m ? m[1].toUpperCase() : 'UNKNOWN'};
+    }
+}
 
-    const enabled = /Enabled:\s*Yes/i.test(res.stdout);
-    const m = res.stdout.match(/State:\s*(\S+)/i);
-    return {installed: true, discovered: true, enabled, state: m ? m[1].toUpperCase() : 'UNKNOWN'};
+function enableExtensionFast() {
+    try {
+        Gio.DBus.session.call_sync(
+            'org.gnome.Shell.Extensions',
+            '/org/gnome/Shell/Extensions',
+            'org.gnome.Shell.Extensions',
+            'EnableExtension',
+            new GLib.Variant('(s)', [EXT_UUID]),
+            new GLib.VariantType('(b)'),
+            Gio.DBusCallFlags.NONE,
+            500,
+            null
+        );
+        return true;
+    } catch (_e) {
+        return runCmd(['gnome-extensions', 'enable', EXT_UUID]).ok;
+    }
 }
 
 function ensureExtensionEnabled() {
@@ -77,7 +118,7 @@ function ensureExtensionEnabled() {
     if (!info.installed)
         return info;
     if (info.discovered && !info.enabled) {
-        runCmd(['gnome-extensions', 'enable', EXT_UUID]);
+        enableExtensionFast();
         return getExtensionState();
     }
     if (!info.discovered) {
@@ -494,6 +535,15 @@ app.connect('activate', () => {
                 settings.set_double('grain', q);
         }
     );
+    const scaleCtrl = addSliderRow(
+        T('GPU quality', 'Qualité GPU'), 0.5, 1.0, 0.05, 0.75,
+        v => `${Math.round(v * 20) * 5} %`,
+        v => {
+            const q = Math.round(v * 20) / 20;
+            if (Math.abs(q - settings.get_double('render-scale')) >= 0.01)
+                settings.set_double('render-scale', q);
+        }
+    );
     const fpsCtrl = addSliderRow(
         T('Frame rate', 'Fluidité'), 15, 60, 5, 30,
         v => `${Math.round(v / 5) * 5} ${T('fps', 'ips')}`,
@@ -531,51 +581,72 @@ app.connect('activate', () => {
     settings.bind('sync-static', syncStaticRow, 'active', Gio.SettingsBindFlags.DEFAULT);
     groupDesktop.add(syncStaticRow);
 
-    function refreshUi() {
+    let lastPillState = '';
+    let lastPalIdx = -1;
+
+    function refreshUi(key = null) {
         syncing = true;
         try {
-            const active = settings.get_boolean('active');
-            const paused = settings.get_boolean('paused');
-            const palIdx = Math.max(0, Math.min(PALETTES.length - 1, settings.get_int('palette')));
-            const modeId = settings.get_string('mode');
+            if (!key || key === 'speed')
+                speedCtrl.setValue(settings.get_double('speed'));
+            if (!key || key === 'zoom')
+                zoomCtrl.setValue(settings.get_double('zoom'));
+            if (!key || key === 'airiness')
+                airCtrl.setValue(settings.get_double('airiness'));
+            if (!key || key === 'grain')
+                grainCtrl.setValue(settings.get_double('grain'));
+            if (!key || key === 'render-scale')
+                scaleCtrl.setValue(settings.get_double('render-scale'));
+            if (!key || key === 'fps')
+                fpsCtrl.setValue(settings.get_int('fps'));
 
-            activeRow.active = active;
-            playRow.active = !paused;
-            playRow.sensitive = active;
+            if (!key || key === 'mode') {
+                const modeId = settings.get_string('mode');
+                const mIdx = Math.max(0, MODES.findIndex(m => m.id === modeId));
+                if (modeRow.selected !== mIdx)
+                    modeRow.selected = mIdx;
+            }
 
-            const mIdx = Math.max(0, MODES.findIndex(m => m.id === modeId));
-            modeRow.selected = mIdx;
+            if (!key || key === 'palette') {
+                const palIdx = Math.max(0, Math.min(PALETTES.length - 1, settings.get_int('palette')));
+                if (palIdx !== lastPalIdx) {
+                    if (lastPalIdx >= 0 && palButtons[lastPalIdx])
+                        palButtons[lastPalIdx].remove_css_class('selected');
+                    palButtons[palIdx].add_css_class('selected');
+                    lastPalIdx = palIdx;
+                }
+            }
 
-            palButtons.forEach((b, i) => {
-                if (i === palIdx) b.add_css_class('selected');
-                else b.remove_css_class('selected');
-            });
+            if (!key || key === 'active' || key === 'paused') {
+                const active = settings.get_boolean('active');
+                const paused = settings.get_boolean('paused');
+                activeRow.active = active;
+                playRow.active = !paused;
+                playRow.sensitive = active;
+                reloginBanner.revealed = !extInfo.discovered;
 
-            speedCtrl.setValue(settings.get_double('speed'));
-            zoomCtrl.setValue(settings.get_double('zoom'));
-            airCtrl.setValue(settings.get_double('airiness'));
-            grainCtrl.setValue(settings.get_double('grain'));
-            fpsCtrl.setValue(settings.get_int('fps'));
+                const nextState = !extInfo.discovered ? 'relogin' : (!active ? 'off' : (paused ? 'paused' : 'live'));
+                if (nextState !== lastPillState) {
+                    lastPillState = nextState;
+                    statusPill.remove_css_class('lavis-status-live');
+                    statusPill.remove_css_class('lavis-status-paused');
+                    statusPill.remove_css_class('lavis-status-off');
+                    statusPill.add_css_class('lavis-status-pill');
 
-            reloginBanner.revealed = !extInfo.discovered;
-
-            statusPill.remove_css_class('lavis-status-live');
-            statusPill.remove_css_class('lavis-status-paused');
-            statusPill.remove_css_class('lavis-status-off');
-            statusPill.add_css_class('lavis-status-pill');
-
-            if (!extInfo.discovered) {
-                statusPill.label = T('Relogin required', 'Reconnexion requise');
-                statusPill.add_css_class('lavis-status-paused');
-            } else if (!active) {
-                statusPill.label = T('Static · 0% GPU', 'Statique · 0 % GPU');
-                statusPill.add_css_class('lavis-status-off');
-            } else if (paused) {
-                statusPill.label = T('Paused · 0% GPU', 'En pause · 0 % GPU');
-                statusPill.add_css_class('lavis-status-paused');
-            } else {
-                statusPill.label = T('Active · GPU GLSL', 'Actif · GPU GLSL');
-                statusPill.add_css_class('lavis-status-live');
+                    if (nextState === 'relogin') {
+                        statusPill.label = T('Relogin required', 'Reconnexion requise');
+                        statusPill.add_css_class('lavis-status-paused');
+                    } else if (nextState === 'off') {
+                        statusPill.label = T('Static · 0% GPU', 'Statique · 0 % GPU');
+                        statusPill.add_css_class('lavis-status-off');
+                    } else if (nextState === 'paused') {
+                        statusPill.label = T('Paused · 0% GPU', 'En pause · 0 % GPU');
+                        statusPill.add_css_class('lavis-status-paused');
+                    } else {
+                        statusPill.label = T('Active · GPU GLSL', 'Actif · GPU GLSL');
+                        statusPill.add_css_class('lavis-status-live');
+                    }
+                }
             }
         } finally {
             syncing = false;
@@ -589,11 +660,12 @@ app.connect('activate', () => {
         settings.set_double('zoom', 1.0);
         settings.set_double('airiness', 0.5);
         settings.set_double('grain', 0.15);
+        settings.set_double('render-scale', 0.75);
         settings.set_int('fps', 30);
     });
 
-    settings.connect('changed', () => refreshUi());
-    refreshUi();
+    settings.connect('changed', (_s, key) => refreshUi(key));
+    refreshUi(null);
 
     toolbarView.set_content(outerBox);
     win.set_content(toolbarView);

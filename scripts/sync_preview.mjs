@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Syncs extension/shader.js into preview/live-shader-preview.html
+// Syncs extension/shader.js (GLSL + PALETTE_DATA) into preview/live-shader-preview.html
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,14 +15,18 @@ const body = mod.WATERCOLOR_GLSL_CODE
 const frag = `precision highp float;\nvarying vec2 v_uv;\n${mod.WATERCOLOR_GLSL_DECLARATIONS}\nvoid main() {\n${body}\n}\n`;
 
 const lines = fs.readFileSync(htmlPath, 'utf8').split('\n');
-let replaced = false;
+let replacedFrag = false;
+let replacedPal = false;
 for (let i = 0; i < lines.length; i++) {
   if (lines[i].startsWith('const FRAG = ')) {
     lines[i] = 'const FRAG = ' + JSON.stringify(frag) + ';';
-    replaced = true;
-    break;
+    replacedFrag = true;
+  } else if (lines[i].startsWith('const PALETTE_DATA = ')) {
+    lines[i] = 'const PALETTE_DATA = ' + JSON.stringify(mod.PALETTE_DATA) + ';';
+    replacedPal = true;
   }
 }
-if (!replaced) throw new Error('const FRAG line not found in ' + htmlPath);
+if (!replacedFrag) throw new Error('const FRAG line not found in ' + htmlPath);
+if (!replacedPal) throw new Error('const PALETTE_DATA line not found in ' + htmlPath);
 fs.writeFileSync(htmlPath, lines.join('\n'), 'utf8');
-console.log(`Synced shader into ${path.relative(root, htmlPath)} (${frag.length} chars)`);
+console.log(`Synced shader + palettes into ${path.relative(root, htmlPath)} (frag=${frag.length} chars)`);

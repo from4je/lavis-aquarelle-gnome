@@ -163,6 +163,21 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         settings.bind('fps', fpsRow, 'value', Gio.SettingsBindFlags.DEFAULT);
         groupMotion.add(fpsRow);
 
+        const scaleRow = new Adw.SpinRow({
+            title: T('GPU render scale', 'Qualité / résolution GPU'),
+            subtitle: T(
+                '0.50 = ultra-low battery, 0.75 = crisp &amp; fast (recommended), 1.00 = full native pixels',
+                '0.50 = batterie max, 0.75 = net &amp; rapide (recommandé), 1.00 = résolution native'
+            ),
+            digits: 2,
+            adjustment: new Gtk.Adjustment({
+                lower: 0.50, upper: 1.00, step_increment: 0.05, page_increment: 0.10,
+                value: settings.get_double('render-scale'),
+            }),
+        });
+        settings.bind('render-scale', scaleRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        groupMotion.add(scaleRow);
+
         // --- Desktop & Power ---
         const groupDesktop = new Adw.PreferencesGroup({
             title: T('Desktop &amp; Battery', 'Bureau &amp; Batterie'),

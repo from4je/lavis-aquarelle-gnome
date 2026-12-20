@@ -63,6 +63,12 @@
       <summary>Frames per second</summary>
       <description>GPU shader refresh rate in frames per second (30 fps recommended).</description>
     </key>
+    <key name="render-scale" type="d">
+      <default>0.75</default>
+      <range min="0.5" max="1.0"/>
+      <summary>GPU render resolution scale</summary>
+      <description>Internal shader FBO scale upscaled smoothly by the GPU (0.50 = ultra-low battery, 0.75 = crisp &amp; fast recommended, 1.00 = native pixel resolution).</description>
+    </key>
     <key name="sync-static" type="b">
       <default>true</default>
       <summary>Sync GNOME static wallpaper</summary>

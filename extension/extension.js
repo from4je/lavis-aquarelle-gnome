@@ -13,7 +13,12 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
-import {WATERCOLOR_GLSL_DECLARATIONS, WATERCOLOR_GLSL_CODE} from './shader.js';
+import {
+    PALETTE_UNIFORM_NAMES,
+    WATERCOLOR_GLSL_CODE,
+    WATERCOLOR_GLSL_DECLARATIONS,
+    resolvePaletteVec4s,
+} from './shader.js';
 
 const IS_FR = GLib.get_language_names().some(l => l.toLowerCase().startsWith('fr'));
 const T = (en, fr) => (IS_FR ? fr : en);
@@ -69,10 +74,20 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
         this._timeLoc = this.get_uniform_location('u_time');
         this._aspectLoc = this.get_uniform_location('u_aspect');
         this._darkLoc = this.get_uniform_location('u_dark');
-        this._paletteLoc = this.get_uniform_location('u_palette');
         this._zoomLoc = this.get_uniform_location('u_zoom');
         this._airinessLoc = this.get_uniform_location('u_airiness');
         this._grainLoc = this.get_uniform_location('u_grain');
+        this._palLocs = PALETTE_UNIFORM_NAMES.map(name => this.get_uniform_location(name));
+
+        // Pre-allocated uniform scratch buffers (zero per-frame JS array allocations!)
+        this._u1 = [0.0];
+        this._palScratch = Array.from({length: 14}, () => [0.0, 0.0, 0.0, 0.0]);
+        this._lastAspect = -1;
+        this._lastDark = -1;
+        this._lastPalette = -1;
+        this._lastZoom = -1;
+        this._lastAir = -1;
+        this._lastGrain = -1;
     }
 
     vfunc_build_pipeline() {
@@ -84,14 +99,43 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
         );
     }
 
+    _set1f(loc, v) {
+        this._u1[0] = v;
+        this.set_uniform_float(loc, 1, this._u1);
+    }
+
     updateUniforms(timeSec, aspect, darkMix, paletteIndex, zoom, airiness, grain) {
-        this.set_uniform_float(this._timeLoc, 1, [timeSec]);
-        this.set_uniform_float(this._aspectLoc, 1, [aspect]);
-        this.set_uniform_float(this._darkLoc, 1, [darkMix]);
-        this.set_uniform_float(this._paletteLoc, 1, [paletteIndex]);
-        this.set_uniform_float(this._zoomLoc, 1, [zoom]);
-        this.set_uniform_float(this._airinessLoc, 1, [airiness]);
-        this.set_uniform_float(this._grainLoc, 1, [grain]);
+        this._set1f(this._timeLoc, timeSec);
+
+        if (aspect !== this._lastAspect) {
+            this._lastAspect = aspect;
+            this._set1f(this._aspectLoc, aspect);
+        }
+        if (zoom !== this._lastZoom) {
+            this._lastZoom = zoom;
+            this._set1f(this._zoomLoc, zoom);
+        }
+        if (airiness !== this._lastAir) {
+            this._lastAir = airiness;
+            this._set1f(this._airinessLoc, airiness);
+        }
+        if (grain !== this._lastGrain) {
+            this._lastGrain = grain;
+            this._set1f(this._grainLoc, grain);
+        }
+
+        // Only re-upload the 14 palette vec4s when palette or darkMix actually changed
+        const darkChanged = Math.abs(darkMix - this._lastDark) > 0.0005;
+        const palChanged = paletteIndex !== this._lastPalette;
+        if (darkChanged || palChanged) {
+            this._lastDark = darkMix;
+            this._lastPalette = paletteIndex;
+            this._set1f(this._darkLoc, darkMix);
+            const vecs = resolvePaletteVec4s(paletteIndex, darkMix, this._palScratch);
+            for (let i = 0; i < 14; i++)
+                this.set_uniform_float(this._palLocs[i], 4, vecs[i]);
+        }
+
         this.queue_repaint();
     }
 });
@@ -103,8 +147,8 @@ class LavisIndicator extends PanelMenu.Button {
         this._ext = extension;
         this._settings = extension._settings;
         this._syncing = false;
+        this._lastDotKey = '';
 
-        // Top-bar monochrome symbolic icon + subtle live palette indicator dot
         const panelBox = new St.BoxLayout({
             style_class: 'lavis-panel-box',
             y_align: Clutter.ActorAlign.CENTER,
@@ -134,14 +178,21 @@ class LavisIndicator extends PanelMenu.Button {
         this.add_child(panelBox);
 
         this._buildMenu();
-        this.syncFromSettings();
+        // Lazy menu sync: refresh sliders & checkmarks immediately when menu opens (zero idle churn!)
+        this.menu.connect('open-state-changed', (_menu, isOpen) => {
+            if (isOpen)
+                this._syncMenuItems();
+        });
+        this.syncPanelDot();
+        this._syncMenuItems();
     }
 
     _buildMenu() {
-        // 1. Live wallpaper ON/OFF + Animation Play/Pause switches (stay open on toggle)
+        const cfg = this._ext._cfg;
+
         this._activeSwitch = new StayOpenSwitchMenuItem(
             T('Live wallpaper (GLSL)', 'Fond animé (GLSL)'),
-            this._settings.get_boolean('active')
+            cfg.active
         );
         this._activeSwitch.connect('toggled', (_item, state) => {
             if (!this._syncing)
@@ -151,7 +202,7 @@ class LavisIndicator extends PanelMenu.Button {
 
         this._playSwitch = new StayOpenSwitchMenuItem(
             T('Motion active', 'Animation en mouvement'),
-            !this._settings.get_boolean('paused')
+            !cfg.paused
         );
         this._playSwitch.connect('toggled', (_item, state) => {
             if (!this._syncing)
@@ -161,7 +212,6 @@ class LavisIndicator extends PanelMenu.Button {
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
-        // 2. Palette submenu (stays open on selection for effortless live comparison!)
         this._paletteSub = new PopupMenu.PopupSubMenuMenuItem(T('Palette', 'Palette'));
         this._paletteHint = new St.Label({
             style_class: 'lavis-sub-hint',
@@ -194,7 +244,6 @@ class LavisIndicator extends PanelMenu.Button {
         });
         this.menu.addMenuItem(this._paletteSub);
 
-        // 3. Mode submenu (Auto / Solar 24h / Night / Day — stays open on selection)
         this._modeSub = new PopupMenu.PopupSubMenuMenuItem(T('Mode', 'Mode'));
         this._modeHint = new St.Label({
             style_class: 'lavis-sub-hint',
@@ -217,13 +266,12 @@ class LavisIndicator extends PanelMenu.Button {
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
-        // 4. Interactive real-time sliders (quantized cleanly — zero bounce!)
         this._speedCtrl = this._addSlider(
             T('Speed', 'Vitesse'), 0.2, 3.5, 1.2,
             v => `${(Math.round(v * 10) / 10).toFixed(1)}×`,
             v => {
                 const q = Math.round(v * 10) / 10;
-                if (Math.abs(q - this._settings.get_double('speed')) >= 0.01)
+                if (Math.abs(q - this._ext._cfg.speed) >= 0.01)
                     this._settings.set_double('speed', q);
             }
         );
@@ -232,7 +280,7 @@ class LavisIndicator extends PanelMenu.Button {
             v => `${(Math.round(v * 20) / 20).toFixed(2)}×`,
             v => {
                 const q = Math.round(v * 20) / 20;
-                if (Math.abs(q - this._settings.get_double('zoom')) >= 0.005)
+                if (Math.abs(q - this._ext._cfg.zoom) >= 0.005)
                     this._settings.set_double('zoom', q);
             }
         );
@@ -241,7 +289,7 @@ class LavisIndicator extends PanelMenu.Button {
             v => `${Math.round(v * 100)} %`,
             v => {
                 const q = Math.round(v * 100) / 100;
-                if (Math.abs(q - this._settings.get_double('airiness')) >= 0.005)
+                if (Math.abs(q - this._ext._cfg.airiness) >= 0.005)
                     this._settings.set_double('airiness', q);
             }
         );
@@ -250,8 +298,17 @@ class LavisIndicator extends PanelMenu.Button {
             v => `${Math.round(v * 100)} %`,
             v => {
                 const q = Math.round(v * 100) / 100;
-                if (Math.abs(q - this._settings.get_double('grain')) >= 0.005)
+                if (Math.abs(q - this._ext._cfg.grain) >= 0.005)
                     this._settings.set_double('grain', q);
+            }
+        );
+        this._scaleCtrl = this._addSlider(
+            T('GPU quality', 'Qualité GPU'), 0.5, 1.0, 0.75,
+            v => `${Math.round(v * 20) * 5} %`,
+            v => {
+                const q = Math.round(v * 20) / 20;
+                if (Math.abs(q - this._ext._cfg.renderScale) >= 0.01)
+                    this._settings.set_double('render-scale', q);
             }
         );
         this._fpsCtrl = this._addSlider(
@@ -259,14 +316,13 @@ class LavisIndicator extends PanelMenu.Button {
             v => `${Math.round(v / 5) * 5} ${T('fps', 'ips')}`,
             v => {
                 const q = Math.max(15, Math.min(60, Math.round(v / 5) * 5));
-                if (q !== this._settings.get_int('fps'))
+                if (q !== this._ext._cfg.fps)
                     this._settings.set_int('fps', q);
             }
         );
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
-        // 5. Quick actions
         const resetItem = new StayOpenMenuItem(T('Reset settings', 'Réinitialiser les réglages'), () => {
             this._settings.set_boolean('active', true);
             this._settings.set_boolean('paused', false);
@@ -274,6 +330,7 @@ class LavisIndicator extends PanelMenu.Button {
             this._settings.set_double('zoom', 1.0);
             this._settings.set_double('airiness', 0.5);
             this._settings.set_double('grain', 0.15);
+            this._settings.set_double('render-scale', 0.75);
             this._settings.set_int('fps', 30);
         });
         this.menu.addMenuItem(resetItem);
@@ -352,19 +409,33 @@ class LavisIndicator extends PanelMenu.Button {
         };
     }
 
-    syncFromSettings() {
+    syncPanelDot() {
+        const cfg = this._ext._cfg;
+        const pal = PALETTES[Math.max(0, Math.min(PALETTES.length - 1, cfg.palette))];
+        const isDark = this._ext._currentDark >= 0.5;
+        const dotColor = cfg.active
+            ? (isDark ? pal.dotDark : pal.dotLight)
+            : 'rgba(160, 165, 175, 0.45)';
+        const dotOpacity = cfg.active && this._ext._isAllEffectivelyPaused() ? 130 : 255;
+        const key = `${dotColor}:${dotOpacity}`;
+        if (key === this._lastDotKey)
+            return;
+        this._lastDotKey = key;
+        this._panelDot.set_style(`background-color: ${dotColor};`);
+        this._panelDot.opacity = dotOpacity;
+    }
+
+    _syncMenuItems() {
         this._syncing = true;
         try {
-            const active = this._settings.get_boolean('active');
-            const paused = this._settings.get_boolean('paused');
-            const occluded = this._ext._occluded && this._settings.get_boolean('pause-on-maximized');
-            const palIdx = Math.max(0, Math.min(PALETTES.length - 1, this._settings.get_int('palette')));
-            const modeId = this._settings.get_string('mode');
+            const cfg = this._ext._cfg;
+            const palIdx = Math.max(0, Math.min(PALETTES.length - 1, cfg.palette));
+            const allOccluded = this._ext._allOccluded && cfg.pauseOnMaximized;
 
-            this._activeSwitch.setToggleState(active);
-            this._playSwitch.setToggleState(!paused);
-            this._playSwitch.setSensitive(active);
-            this._playSwitch.label.text = (active && !paused && occluded)
+            this._activeSwitch.setToggleState(cfg.active);
+            this._playSwitch.setToggleState(!cfg.paused);
+            this._playSwitch.setSensitive(cfg.active);
+            this._playSwitch.label.text = (cfg.active && !cfg.paused && allOccluded)
                 ? T('Motion active (auto-paused)', 'Animation (en veille GPU)')
                 : T('Motion active', 'Animation en mouvement');
 
@@ -374,7 +445,7 @@ class LavisIndicator extends PanelMenu.Button {
                 item.setOrnament(idx === palIdx ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE);
             });
 
-            const modeObj = MODES.find(m => m.id === modeId) || MODES[0];
+            const modeObj = MODES.find(m => m.id === cfg.mode) || MODES[0];
             this._modeHint.text = modeObj.short;
             for (const entry of this._modeItems) {
                 entry.item.setOrnament(
@@ -382,22 +453,21 @@ class LavisIndicator extends PanelMenu.Button {
                 );
             }
 
-            this._speedCtrl.setValue(this._settings.get_double('speed'));
-            this._zoomCtrl.setValue(this._settings.get_double('zoom'));
-            this._airCtrl.setValue(this._settings.get_double('airiness'));
-            this._grainCtrl.setValue(this._settings.get_double('grain'));
-            this._fpsCtrl.setValue(this._settings.get_int('fps'));
-
-            const isDark = this._ext._currentDark >= 0.5;
-            const dotColor = active
-                ? (isDark ? pal.dotDark : pal.dotLight)
-                : 'rgba(160, 165, 175, 0.45)';
-            const dotOpacity = active && (paused || occluded) ? 130 : 255;
-            this._panelDot.set_style(`background-color: ${dotColor};`);
-            this._panelDot.opacity = dotOpacity;
+            this._speedCtrl.setValue(cfg.speed);
+            this._zoomCtrl.setValue(cfg.zoom);
+            this._airCtrl.setValue(cfg.airiness);
+            this._grainCtrl.setValue(cfg.grain);
+            this._scaleCtrl.setValue(cfg.renderScale);
+            this._fpsCtrl.setValue(cfg.fps);
         } finally {
             this._syncing = false;
         }
+    }
+
+    syncFromSettings() {
+        this.syncPanelDot();
+        if (this.menu.isOpen)
+            this._syncMenuItems();
     }
 });
 
@@ -411,63 +481,91 @@ export default class LavisAquarelleLiveExtension extends Extension {
         this._indicator = null;
         this._timeSec = _savedTimeSec;
         this._lastTickUs = GLib.get_monotonic_time();
+        this._occludedMonitors = new Set();
+        this._allOccluded = false;
+        this._occlusionTimerId = 0;
+        this._timeoutId = 0;
+        this._solarCachedDark = 1.0;
+        this._solarCacheUs = 0;
+
+        // Cached in-memory settings (0 GSettings reads per frame instead of ~300/sec!)
+        this._cfg = this._readAllSettings();
+        this._animEnabled = this._ifaceSettings.get_boolean('enable-animations');
+        this._schemeDark = this._ifaceSettings.get_string('color-scheme') === 'prefer-dark';
         this._currentDark = this._targetDarkMix();
         this._lastDotDark = this._currentDark >= 0.5;
-        this._occluded = false;
-        this._timeoutId = 0;
 
         this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => {
             this._rebuildActors();
-            this._updateOcclusion();
+            this._scheduleOcclusionCheck();
         });
-        this._ifaceChangedId = this._ifaceSettings.connect('changed::color-scheme', () => {
+        this._ifaceSchemeId = this._ifaceSettings.connect('changed::color-scheme', () => {
+            this._schemeDark = this._ifaceSettings.get_string('color-scheme') === 'prefer-dark';
             this._ensureRunningOrRepaint();
+            if (this._indicator)
+                this._indicator.syncPanelDot();
+        });
+        this._ifaceAnimId = this._ifaceSettings.connect('changed::enable-animations', () => {
+            this._animEnabled = this._ifaceSettings.get_boolean('enable-animations');
+            this._restartTimer();
             if (this._indicator)
                 this._indicator.syncFromSettings();
         });
 
-        // Smart GPU occlusion listeners (auto-pause at 0% GPU when desktop is fully covered)
+        // Coalesced smart GPU occlusion listeners (max 1 check per 80ms during drags/resizes!)
         this._wsChangedId = global.workspace_manager.connect('active-workspace-changed', () => {
-            this._updateOcclusion();
+            this._scheduleOcclusionCheck();
         });
         this._restackedId = global.display.connect('restacked', () => {
-            this._updateOcclusion();
+            this._scheduleOcclusionCheck();
         });
         this._wmSizeChangedId = global.window_manager.connect('size-changed', () => {
-            this._updateOcclusion();
+            this._scheduleOcclusionCheck();
         });
         this._wmMinimizeId = global.window_manager.connect('minimize', () => {
-            this._updateOcclusion();
+            this._scheduleOcclusionCheck();
         });
         this._wmUnminimizeId = global.window_manager.connect('unminimize', () => {
-            this._updateOcclusion();
+            this._scheduleOcclusionCheck();
         });
         this._wmDestroyId = global.window_manager.connect('destroy', () => {
-            this._updateOcclusion();
+            this._scheduleOcclusionCheck();
         });
 
         this._settingsChangedId = this._settings.connect('changed', (_s, key) => {
+            this._refreshConfigKey(key);
+
             if (key === 'show-indicator') {
                 this._syncIndicatorVisibility();
                 return;
             }
-            if (key === 'palette' && this._settings.get_boolean('sync-static'))
-                this._syncStaticWallpaper(this._settings.get_int('palette'));
+            if (key === 'palette' && this._cfg.syncStatic)
+                this._syncStaticWallpaper(this._cfg.palette);
 
             if (key === 'active')
                 this._syncActorVisibility();
 
-            if (key === 'pause-on-maximized') {
-                this._updateOcclusion();
+            if (key === 'render-scale') {
+                this._rebuildActors();
                 if (this._indicator)
                     this._indicator.syncFromSettings();
                 return;
             }
 
-            if (key === 'fps' || key === 'active' || key === 'paused' || key === 'mode')
+            if (key === 'pause-on-maximized') {
+                this._updateOcclusionNow();
+                if (this._indicator)
+                    this._indicator.syncFromSettings();
+                return;
+            }
+
+            if (key === 'mode')
+                this._solarCacheUs = 0;
+
+            if (key === 'fps' || key === 'active' || key === 'paused' || key === 'mode' || key === 'speed')
                 this._restartTimer();
             else
-                this._pushUniformsNow();
+                this._pushUniformsNow(true);
 
             if (this._indicator)
                 this._indicator.syncFromSettings();
@@ -475,13 +573,17 @@ export default class LavisAquarelleLiveExtension extends Extension {
 
         this._rebuildActors();
         this._syncIndicatorVisibility();
-        this._updateOcclusion();
+        this._updateOcclusionNow();
         this._restartTimer();
     }
 
     disable() {
         _savedTimeSec = this._timeSec;
         this._stopTimer();
+        if (this._occlusionTimerId) {
+            GLib.source_remove(this._occlusionTimerId);
+            this._occlusionTimerId = 0;
+        }
         if (this._indicator) {
             this._indicator.destroy();
             this._indicator = null;
@@ -490,9 +592,13 @@ export default class LavisAquarelleLiveExtension extends Extension {
             Main.layoutManager.disconnect(this._monitorsChangedId);
             this._monitorsChangedId = 0;
         }
-        if (this._ifaceChangedId) {
-            this._ifaceSettings.disconnect(this._ifaceChangedId);
-            this._ifaceChangedId = 0;
+        if (this._ifaceSchemeId) {
+            this._ifaceSettings.disconnect(this._ifaceSchemeId);
+            this._ifaceSchemeId = 0;
+        }
+        if (this._ifaceAnimId) {
+            this._ifaceSettings.disconnect(this._ifaceAnimId);
+            this._ifaceAnimId = 0;
         }
         if (this._wsChangedId) {
             global.workspace_manager.disconnect(this._wsChangedId);
@@ -528,48 +634,152 @@ export default class LavisAquarelleLiveExtension extends Extension {
         this._settings = null;
     }
 
-    _computeOccluded() {
+    _readAllSettings() {
+        const s = this._settings;
+        return {
+            active: s.get_boolean('active'),
+            paused: s.get_boolean('paused'),
+            pauseOnMaximized: s.get_boolean('pause-on-maximized'),
+            palette: s.get_int('palette'),
+            mode: s.get_string('mode'),
+            speed: s.get_double('speed'),
+            zoom: s.get_double('zoom'),
+            airiness: s.get_double('airiness'),
+            grain: s.get_double('grain'),
+            fps: s.get_int('fps'),
+            renderScale: s.get_double('render-scale'),
+            syncStatic: s.get_boolean('sync-static'),
+            showIndicator: s.get_boolean('show-indicator'),
+        };
+    }
+
+    _refreshConfigKey(key) {
+        const s = this._settings;
+        switch (key) {
+        case 'active': this._cfg.active = s.get_boolean('active'); break;
+        case 'paused': this._cfg.paused = s.get_boolean('paused'); break;
+        case 'pause-on-maximized': this._cfg.pauseOnMaximized = s.get_boolean('pause-on-maximized'); break;
+        case 'palette': this._cfg.palette = s.get_int('palette'); break;
+        case 'mode': this._cfg.mode = s.get_string('mode'); break;
+        case 'speed': this._cfg.speed = s.get_double('speed'); break;
+        case 'zoom': this._cfg.zoom = s.get_double('zoom'); break;
+        case 'airiness': this._cfg.airiness = s.get_double('airiness'); break;
+        case 'grain': this._cfg.grain = s.get_double('grain'); break;
+        case 'fps': this._cfg.fps = s.get_int('fps'); break;
+        case 'render-scale': this._cfg.renderScale = s.get_double('render-scale'); break;
+        case 'sync-static': this._cfg.syncStatic = s.get_boolean('sync-static'); break;
+        case 'show-indicator': this._cfg.showIndicator = s.get_boolean('show-indicator'); break;
+        }
+    }
+
+    _scheduleOcclusionCheck() {
+        if (this._occlusionTimerId || !this._settings)
+            return;
+        this._occlusionTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 80, () => {
+            this._occlusionTimerId = 0;
+            this._updateOcclusionNow();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // Detects maximized, fullscreen, AND side-by-side tiled / full-area window coverage per monitor
+    _computeOccludedMonitors() {
+        const covered = new Set();
         const monitors = Main.layoutManager.monitors;
-        if (!monitors || monitors.length === 0)
-            return false;
+        if (!monitors || monitors.length === 0 || !this._cfg.pauseOnMaximized)
+            return covered;
 
         const ws = global.workspace_manager.get_active_workspace();
         if (!ws)
-            return false;
+            return covered;
 
-        const covered = new Set();
+        const perMonRects = monitors.map(() => []);
         for (const win of ws.list_windows()) {
             if (!win || win.minimized || !win.showing_on_its_workspace())
                 continue;
             const wtype = win.get_window_type();
             if (wtype === Meta.WindowType.DESKTOP || wtype === Meta.WindowType.DOCK)
                 continue;
+            const mIdx = win.get_monitor();
+            if (mIdx < 0 || mIdx >= monitors.length || covered.has(mIdx))
+                continue;
             const isMax = Boolean(win.maximized_horizontally && win.maximized_vertically);
-            if (win.is_fullscreen() || isMax)
-                covered.add(win.get_monitor());
+            if (win.is_fullscreen() || isMax) {
+                covered.add(mIdx);
+                continue;
+            }
+            const rect = win.get_frame_rect();
+            if (rect && rect.width > 120 && rect.height > 120)
+                perMonRects[mIdx].push(rect);
         }
-        return covered.size >= monitors.length;
+
+        // Fast 6x6 sample-grid union check for side-by-side tiled / manually full-sized windows
+        for (let mIdx = 0; mIdx < monitors.length; mIdx++) {
+            if (covered.has(mIdx))
+                continue;
+            const rects = perMonRects[mIdx];
+            if (rects.length === 0)
+                continue;
+            const mon = monitors[mIdx];
+            // Account for top panel (~36px) so tiled windows filling the work area count as occluded
+            const topInset = mIdx === Main.layoutManager.primaryIndex ? 40 : 8;
+            const workH = Math.max(1, mon.height - topInset);
+            let hits = 0;
+            const total = 36;
+            for (let gy = 0; gy < 6; gy++) {
+                const py = mon.y + topInset + ((gy + 0.5) / 6.0) * workH;
+                for (let gx = 0; gx < 6; gx++) {
+                    const px = mon.x + ((gx + 0.5) / 6.0) * mon.width;
+                    for (let r = 0; r < rects.length; r++) {
+                        const rc = rects[r];
+                        if (px >= rc.x && px <= rc.x + rc.width && py >= rc.y && py <= rc.y + rc.height) {
+                            hits++;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (hits >= total - 1)
+                covered.add(mIdx);
+        }
+        return covered;
     }
 
-    _updateOcclusion() {
+    _updateOcclusionNow() {
         if (!this._settings)
             return;
-        const next = this._settings.get_boolean('pause-on-maximized') && this._computeOccluded();
-        if (next === this._occluded)
+        const nextSet = this._computeOccludedMonitors();
+        const monitors = Main.layoutManager.monitors || [];
+        const nextAll = monitors.length > 0 && nextSet.size >= monitors.length;
+
+        let changed = nextAll !== this._allOccluded || nextSet.size !== this._occludedMonitors.size;
+        if (!changed) {
+            for (const idx of nextSet) {
+                if (!this._occludedMonitors.has(idx)) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (!changed)
             return;
-        this._occluded = next;
+
+        this._occludedMonitors = nextSet;
+        this._allOccluded = nextAll;
         this._restartTimer();
         if (this._indicator)
             this._indicator.syncFromSettings();
     }
 
-    _isEffectivelyPaused() {
-        return this._settings.get_boolean('paused') ||
-            (this._settings.get_boolean('pause-on-maximized') && this._occluded);
+    _isAllEffectivelyPaused() {
+        return this._cfg.paused ||
+            !this._animEnabled ||
+            this._cfg.speed <= 0.001 ||
+            (this._cfg.pauseOnMaximized && this._allOccluded);
     }
 
     _syncIndicatorVisibility() {
-        const show = this._settings.get_boolean('show-indicator');
+        const show = this._cfg.showIndicator;
         if (show && !this._indicator) {
             this._indicator = new LavisIndicator(this);
             Main.panel.addToStatusArea(this.uuid, this._indicator);
@@ -583,7 +793,7 @@ export default class LavisAquarelleLiveExtension extends Extension {
         const pal = PALETTES[palIdx];
         if (!pal || !this._bgSettings)
             return;
-        const bgDir = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'share', 'backgrounds', 'lavis-aquarelle']);
+        const bgDir = GLib.build_filenamev([GLib.get_user_data_dir(), 'backgrounds', 'lavis-aquarelle']);
         const lightPath = GLib.build_filenamev([bgDir, `lavis-${pal.slug}-jour.png`]);
         const darkPath = GLib.build_filenamev([bgDir, `lavis-${pal.slug}-nuit.png`]);
         if (GLib.file_test(lightPath, GLib.FileTest.EXISTS))
@@ -593,20 +803,25 @@ export default class LavisAquarelleLiveExtension extends Extension {
     }
 
     _targetDarkMix() {
-        const mode = this._settings.get_string('mode');
+        const mode = this._cfg.mode;
         if (mode === 'dark')
             return 1.0;
         if (mode === 'light')
             return 0.0;
         if (mode === 'solar') {
-            const now = GLib.DateTime.new_now_local();
-            const h = now.get_hour() + now.get_minute() / 60.0;
-            const s = 0.5 + 0.5 * Math.cos(((h - 1.0) / 24.0) * 2.0 * Math.PI);
-            const t = Math.max(0.0, Math.min(1.0, (s - 0.25) / 0.5));
-            return t * t * (3.0 - 2.0 * t);
+            // Re-read wall clock only every 15 seconds (zero GLib.DateTime allocation at 30fps!)
+            const nowUs = GLib.get_monotonic_time();
+            if (nowUs - this._solarCacheUs > 15000000 || this._solarCacheUs === 0) {
+                this._solarCacheUs = nowUs;
+                const now = GLib.DateTime.new_now_local();
+                const h = now.get_hour() + now.get_minute() / 60.0;
+                const s = 0.5 + 0.5 * Math.cos(((h - 1.0) / 24.0) * 2.0 * Math.PI);
+                const t = Math.max(0.0, Math.min(1.0, (s - 0.25) / 0.5));
+                this._solarCachedDark = t * t * (3.0 - 2.0 * t);
+            }
+            return this._solarCachedDark;
         }
-        const scheme = this._ifaceSettings.get_string('color-scheme');
-        return scheme === 'prefer-dark' ? 1.0 : 0.0;
+        return this._schemeDark ? 1.0 : 0.0;
     }
 
     _destroyActors() {
@@ -620,18 +835,22 @@ export default class LavisAquarelleLiveExtension extends Extension {
     }
 
     _syncActorVisibility() {
-        const active = this._settings.get_boolean('active');
+        const active = this._cfg.active;
         for (const actor of this._actors)
             actor.visible = active;
     }
 
-    _pushUniformsNow() {
-        const palette = this._settings.get_int('palette');
-        const zoom = this._settings.get_double('zoom');
-        const airiness = this._settings.get_double('airiness');
-        const grain = this._settings.get_double('grain');
-        for (const item of this._effects)
-            item.effect.updateUniforms(this._timeSec, item.aspect, this._currentDark, palette, zoom, airiness, grain);
+    _pushUniformsNow(forceAllMonitors = false) {
+        const cfg = this._cfg;
+        for (let i = 0; i < this._effects.length; i++) {
+            const item = this._effects[i];
+            if (!forceAllMonitors && cfg.pauseOnMaximized && this._occludedMonitors.has(item.monitorIndex))
+                continue;
+            item.effect.updateUniforms(
+                this._timeSec, item.aspect, this._currentDark,
+                cfg.palette, cfg.zoom, cfg.airiness, cfg.grain
+            );
+        }
     }
 
     _rebuildActors() {
@@ -640,13 +859,25 @@ export default class LavisAquarelleLiveExtension extends Extension {
         if (!bgGroup)
             return;
 
-        const active = this._settings.get_boolean('active');
-        for (const monitor of Main.layoutManager.monitors) {
+        const active = this._cfg.active;
+        const userScale = Math.max(0.5, Math.min(1.0, this._cfg.renderScale));
+        const monitors = Main.layoutManager.monitors;
+        for (let mIdx = 0; mIdx < monitors.length; mIdx++) {
+            const monitor = monitors[mIdx];
+            // Smart HiDPI cap when userScale < 1.0 prevents 4K monitors burning 4x GPU watts
+            const effScale = userScale < 0.999
+                ? Math.min(userScale, 1920 / Math.max(monitor.width, 1))
+                : 1.0;
+            const w = Math.max(1, Math.round(monitor.width * effScale));
+            const h = Math.max(1, Math.round(monitor.height * effScale));
+
             const actor = new St.Widget({
                 x: monitor.x,
                 y: monitor.y,
-                width: monitor.width,
-                height: monitor.height,
+                width: w,
+                height: h,
+                scale_x: monitor.width / w,
+                scale_y: monitor.height / h,
                 reactive: false,
                 visible: active,
                 style: 'background-color: #0b111e;',
@@ -657,9 +888,9 @@ export default class LavisAquarelleLiveExtension extends Extension {
             bgGroup.set_child_above_sibling(actor, null);
             const aspect = monitor.width / Math.max(monitor.height, 1);
             this._actors.push(actor);
-            this._effects.push({effect, aspect});
+            this._effects.push({effect, aspect, monitorIndex: mIdx});
         }
-        this._pushUniformsNow();
+        this._pushUniformsNow(true);
     }
 
     _stopTimer() {
@@ -670,33 +901,33 @@ export default class LavisAquarelleLiveExtension extends Extension {
     }
 
     _ensureRunningOrRepaint() {
-        if (!this._settings.get_boolean('active'))
+        if (!this._cfg.active)
             return;
         if (!this._timeoutId)
             this._restartTimer();
         else
-            this._pushUniformsNow();
+            this._pushUniformsNow(true);
     }
 
     _restartTimer() {
         this._stopTimer();
-        if (!this._settings.get_boolean('active'))
+        if (!this._cfg.active)
             return;
 
-        const paused = this._isEffectivelyPaused();
+        const paused = this._isAllEffectivelyPaused();
         const targetDark = this._targetDarkMix();
         if (paused && Math.abs(targetDark - this._currentDark) < 0.002) {
             this._currentDark = targetDark;
-            this._pushUniformsNow();
+            this._pushUniformsNow(true);
             return;
         }
 
-        const fps = Math.max(10, Math.min(60, this._settings.get_int('fps')));
+        const fps = Math.max(10, Math.min(60, this._cfg.fps));
         const intervalMs = Math.max(16, Math.round(1000 / fps));
         this._lastTickUs = GLib.get_monotonic_time();
 
         this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, intervalMs, () => {
-            if (!this._settings || !this._settings.get_boolean('active')) {
+            if (!this._settings || !this._cfg.active) {
                 this._timeoutId = 0;
                 return GLib.SOURCE_REMOVE;
             }
@@ -705,27 +936,28 @@ export default class LavisAquarelleLiveExtension extends Extension {
             const dt = Math.min(0.25, Math.max(0.0, (nowUs - this._lastTickUs) / 1000000.0));
             this._lastTickUs = nowUs;
 
-            const effPaused = this._isEffectivelyPaused();
-            const animEnabled = this._ifaceSettings.get_boolean('enable-animations');
-            if (!effPaused && animEnabled)
-                this._timeSec += dt * this._settings.get_double('speed');
+            const effPaused = this._isAllEffectivelyPaused();
+            if (!effPaused)
+                this._timeSec += dt * this._cfg.speed;
 
             const tDark = this._targetDarkMix();
-            this._currentDark += (tDark - this._currentDark) * Math.min(1.0, dt * 2.8);
-            this._pushUniformsNow();
+            const darkFading = Math.abs(tDark - this._currentDark) >= 0.002;
+            if (darkFading)
+                this._currentDark += (tDark - this._currentDark) * Math.min(1.0, dt * 2.8);
+            else
+                this._currentDark = tDark;
 
-            // Auto-refresh top-bar dot when Solar 24h mode crosses Day <-> Night
+            this._pushUniformsNow(darkFading);
+
             const isDarkNow = this._currentDark >= 0.5;
             if (isDarkNow !== this._lastDotDark) {
                 this._lastDotDark = isDarkNow;
                 if (this._indicator)
-                    this._indicator.syncFromSettings();
+                    this._indicator.syncPanelDot();
             }
 
-            // Once paused/occluded and Day/Night crossfade settles, sleep cleanly (0% GPU!)
-            if (effPaused && Math.abs(tDark - this._currentDark) < 0.002) {
-                this._currentDark = tDark;
-                this._pushUniformsNow();
+            // Sleep completely at 0% GPU / 0% CPU when paused, occluded, or Reduce-Motion is active!
+            if (effPaused && !darkFading) {
                 this._timeoutId = 0;
                 return GLib.SOURCE_REMOVE;
             }

@@ -276,6 +276,39 @@ def fbm_periodic(x, y, seed, octaves):
 
 
 _PAPER_CACHE = {}
+_TILED_PAPER_CACHE = {}
+_GRID_CACHE = {}
+
+
+def get_wash_grid(w, h):
+    key = (w, h)
+    if key in _GRID_CACHE:
+        return _GRID_CACHE[key]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    xn = xx / float(w)
+    yn = yy / float(h)
+    aspect = w / float(h)
+    x = xn * aspect
+    y = yn
+    margin_x = smoothstep(0.04, 0.16, xn) * smoothstep(0.04, 0.16, 1.0 - xn)
+    margin_y = smoothstep(0.04, 0.16, yn) * smoothstep(0.05, 0.18, 1.0 - yn)
+    frame_mask = (0.28 + 0.72 * margin_x * margin_y).astype(np.float32)
+    t_grad = (0.5 * (xn + yn))[..., None].astype(np.float32)
+    res = (x, y, aspect, frame_mask, t_grad)
+    _GRID_CACHE[key] = res
+    return res
+
+
+def get_tiled_paper(dark, width, height):
+    key = (dark, width, height)
+    if key in _TILED_PAPER_CACHE:
+        return _TILED_PAPER_CACHE[key]
+    paper_tile = get_paper_tile(dark=dark)
+    reps_y = (height + 191) // 192
+    reps_x = (width + 191) // 192
+    pt = np.tile(paper_tile, (reps_y, reps_x, 1))[:height, :width, :].copy()
+    _TILED_PAPER_CACHE[key] = pt
+    return pt
 
 
 def get_paper_tile(dark=False):
@@ -322,12 +355,7 @@ def render_airy_wash(
     max_alpha=0.95, threshold=0.41, softness=0.112, edge_boost=0.58,
     hollow=0.32, gran_amp=0.20,
 ):
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    xn = xx / float(w)
-    yn = yy / float(h)
-    aspect = w / float(h)
-    x = xn * aspect
-    y = yn
+    x, y, aspect, frame_mask, _t_grad = get_wash_grid(w, h)
 
     qx = fbm_periodic(x, y, seed + 1, [(6, 4, 1.0, 2.8), (12, 8, 0.52, 5.6), (24, 16, 0.24, 11.2)])
     qy = fbm_periodic(x, y, seed + 2, [(6, 4, 1.0, 2.8), (12, 8, 0.52, 5.6), (24, 16, 0.24, 11.2)])
@@ -346,16 +374,12 @@ def render_airy_wash(
         dy = yw - cy_n
         u = (dx * ca + dy * sa) / (rx_n * aspect)
         v = (-dx * sa + dy * ca) / ry_n
-        env += weight * np.exp(-1.75 * (u * u + v * v)).astype(np.float32)
+        env += weight * np.exp(-1.75 * (u * u + v * v))
 
     f_main = fbm_periodic(xw, yw, seed + 10, [(7, 5, 1.0, 3.4), (14, 10, 0.54, 6.8), (28, 20, 0.26, 13.6)])
     f_fine = fbm_periodic(xw, yw, seed + 11, [(24, 16, 1.0, 15.0), (48, 32, 0.48, 30.0)])
     gran_field = fbm_periodic(x, y, seed + 20, [(18, 12, 0.50, 12.0), (40, 26, 0.30, 28.0), (84, 56, 0.20, 60.0)])
     granulation = np.clip(1.0 + gran_amp * gran_field, 0.74, 1.26)
-
-    margin_x = smoothstep(0.04, 0.16, xn) * smoothstep(0.04, 0.16, 1.0 - xn)
-    margin_y = smoothstep(0.04, 0.16, yn) * smoothstep(0.05, 0.18, 1.0 - yn)
-    frame_mask = (0.28 + 0.72 * margin_x * margin_y).astype(np.float32)
 
     wet = (env + 0.30 * f_main + 0.11 * f_fine) * frame_mask
     outer = smoothstep(threshold - softness, threshold + softness * 0.85, wet)
@@ -364,7 +388,7 @@ def render_airy_wash(
 
     ring_c = threshold + 0.044
     ring_w = max(softness * 0.48, 0.036)
-    ring = np.exp(-0.5 * ((wet - ring_c) / ring_w) ** 2).astype(np.float32)
+    ring = np.exp(-0.5 * ((wet - ring_c) / ring_w) ** 2)
     ring_var = smoothstep(-0.08, 0.52, 0.68 * f_main + 0.55 * f_fine + 0.25 * gran_field)
     edge = ring * ring_var * edge_boost * frame_mask
 
@@ -384,8 +408,7 @@ def render_airy_wash(
 
 def render_desktop_png(cfg, out_path, is_dark=False, width=1920, height=1080):
     t0 = time.time()
-    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
-    t_grad = 0.5 * (xx / float(width) + yy / float(height))
+    _x, _y, _aspect, _fm, t_grad = get_wash_grid(width, height)
 
     def hex_rgb(hx):
         hx = hx.lstrip("#")
@@ -393,15 +416,12 @@ def render_desktop_png(cfg, out_path, is_dark=False, width=1920, height=1080):
 
     c0, c1, c2 = (hex_rgb(h) for h in cfg["bg_grad"])
     canvas = np.where(
-        t_grad[..., None] < 0.5,
-        c0 + (c1 - c0) * (t_grad[..., None] * 2.0),
-        c1 + (c2 - c1) * ((t_grad[..., None] - 0.5) * 2.0),
+        t_grad < 0.5,
+        c0 + (c1 - c0) * (t_grad * 2.0),
+        c1 + (c2 - c1) * ((t_grad - 0.5) * 2.0),
     ).astype(np.float32)
 
-    paper_tile = get_paper_tile(dark=is_dark)
-    reps_y = (height + 191) // 192
-    reps_x = (width + 191) // 192
-    pt = np.tile(paper_tile, (reps_y, reps_x, 1))[:height, :width, :]
+    pt = get_tiled_paper(is_dark, width, height)
 
     def blend_paper(base_rgb, tile_rgb, op):
         if not is_dark:
