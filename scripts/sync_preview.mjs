@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Syncs extension/shader.js (Parallax 4D + Orbit 3D GLSL, PALETTE_DATA, ORBIT_PLUMES)
-// into preview/live-shader-preview.html so both stay 100% identical to the GNOME Shell shader.
+// Syncs extension/shader.js (Parallax 4D + Two-Hemisphere Orbit 3D GLSL, PALETTE_DATA,
+// PARALLAX_LAYERS, ORBIT_PLUMES) into preview/live-shader-preview.html.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -25,6 +25,7 @@ const lines = fs.readFileSync(htmlPath, 'utf8').split('\n');
 let hitParallax = false;
 let hitOrbit = false;
 let hitPal = false;
+let hitParallaxLayers = false;
 let hitPlumes = false;
 
 for (let i = 0; i < lines.length; i++) {
@@ -37,6 +38,9 @@ for (let i = 0; i < lines.length; i++) {
   } else if (lines[i].startsWith('const PALETTE_DATA = ')) {
     lines[i] = 'const PALETTE_DATA = ' + JSON.stringify(mod.PALETTE_DATA) + ';';
     hitPal = true;
+  } else if (lines[i].startsWith('const PARALLAX_LAYERS = ')) {
+    lines[i] = 'const PARALLAX_LAYERS = ' + JSON.stringify(mod.PARALLAX_LAYERS) + ';';
+    hitParallaxLayers = true;
   } else if (lines[i].startsWith('const ORBIT_PLUMES = ')) {
     lines[i] = 'const ORBIT_PLUMES = ' + JSON.stringify(mod.ORBIT_PLUMES) + ';';
     hitPlumes = true;
@@ -46,9 +50,10 @@ for (let i = 0; i < lines.length; i++) {
 if (!hitParallax) throw new Error('const FRAG_PARALLAX line not found in ' + htmlPath);
 if (!hitOrbit) throw new Error('const FRAG_ORBIT line not found in ' + htmlPath);
 if (!hitPal) throw new Error('const PALETTE_DATA line not found in ' + htmlPath);
+if (!hitParallaxLayers) throw new Error('const PARALLAX_LAYERS line not found in ' + htmlPath);
 if (!hitPlumes) throw new Error('const ORBIT_PLUMES line not found in ' + htmlPath);
 
 fs.writeFileSync(htmlPath, lines.join('\n'), 'utf8');
 console.log(
-  `Synced Parallax (${fragParallax.length} chars) + Orbit 3D (${fragOrbit.length} chars) + palettes into ${path.relative(root, htmlPath)}`
+  `Synced v4 Turbo Parallax (${fragParallax.length} chars) + Orbit 3D (${fragOrbit.length} chars, ${mod.ORBIT_PLUMES.length} plumes) into ${path.relative(root, htmlPath)}`
 );

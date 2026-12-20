@@ -14,14 +14,12 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 import {
-    ORBIT_DIR_UNIFORM_NAMES,
     ORBIT_GLSL_CODE,
     ORBIT_GLSL_DECLARATIONS,
-    ORBIT_PLUME_COUNT,
-    ORBIT_POS_UNIFORM_NAMES,
     PALETTE_UNIFORM_NAMES,
     WATERCOLOR_GLSL_CODE,
     WATERCOLOR_GLSL_DECLARATIONS,
+    computeParallaxDrifts,
     createOrbitProjector,
     resolvePaletteVec4s,
 } from './shader.js';
@@ -104,7 +102,7 @@ const WatercolorShaderEffect = GObject.registerClass(
 class WatercolorShaderEffect extends Shell.GLSLEffect {
     _init(params) {
         super._init(params);
-        this._timeLoc = this.get_uniform_location('u_time');
+        this._driftLoc = this.get_uniform_location('u_drift');
         this._aspectLoc = this.get_uniform_location('u_aspect');
         this._darkLoc = this.get_uniform_location('u_dark');
         this._zoomLoc = this.get_uniform_location('u_zoom');
@@ -137,8 +135,9 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
         this.set_uniform_float(loc, 1, this._u1);
     }
 
-    updateUniforms(timeSec, aspect, darkMix, paletteIndex, zoom, airiness, grain) {
-        this._set1f(this._timeLoc, timeSec);
+    updateUniforms(driftFlat, aspect, darkMix, paletteIndex, zoom, airiness, grain) {
+        // 1 single FFI array upload for all 4 layer drifts + sway (0 GPU sin()!)
+        this.set_uniform_float(this._driftLoc, 4, driftFlat);
 
         if (aspect !== this._lastAspect) {
             this._lastAspect = aspect;
@@ -177,15 +176,16 @@ const WatercolorOrbitEffect = GObject.registerClass(
 class WatercolorOrbitEffect extends Shell.GLSLEffect {
     _init(params) {
         super._init(params);
-        this._timeLoc = this.get_uniform_location('u_time');
         this._aspectLoc = this.get_uniform_location('u_aspect');
         this._darkLoc = this.get_uniform_location('u_dark');
         this._zoomLoc = this.get_uniform_location('u_zoom');
-        this._airinessLoc = this.get_uniform_location('u_airiness');
         this._grainLoc = this.get_uniform_location('u_grain');
+        this._metaLoc = this.get_uniform_location('u_orbitMeta');
+        this._bBackLoc = this.get_uniform_location('u_boundsBack');
+        this._bFrontLoc = this.get_uniform_location('u_boundsFront');
+        this._posLoc = this.get_uniform_location('u_pPos');
+        this._dirLoc = this.get_uniform_location('u_dDir');
         this._palLocs = PALETTE_UNIFORM_NAMES.map(name => this.get_uniform_location(name));
-        this._posLocs = ORBIT_POS_UNIFORM_NAMES.map(name => this.get_uniform_location(name));
-        this._dirLocs = ORBIT_DIR_UNIFORM_NAMES.map(name => this.get_uniform_location(name));
 
         this._u1 = [0.0];
         this._palScratch = Array.from({length: 14}, () => [0.0, 0.0, 0.0, 0.0]);
@@ -193,7 +193,6 @@ class WatercolorOrbitEffect extends Shell.GLSLEffect {
         this._lastDark = -1;
         this._lastPalette = -1;
         this._lastZoom = -1;
-        this._lastAir = -1;
         this._lastGrain = -1;
     }
 
@@ -211,9 +210,7 @@ class WatercolorOrbitEffect extends Shell.GLSLEffect {
         this.set_uniform_float(loc, 1, this._u1);
     }
 
-    updateUniforms(orbitTime, aspect, darkMix, paletteIndex, zoom, airiness, grain, posVecs, dirVecs) {
-        this._set1f(this._timeLoc, orbitTime);
-
+    updateUniforms(aspect, darkMix, paletteIndex, zoom, grain, orbitState) {
         if (aspect !== this._lastAspect) {
             this._lastAspect = aspect;
             this._set1f(this._aspectLoc, aspect);
@@ -221,10 +218,6 @@ class WatercolorOrbitEffect extends Shell.GLSLEffect {
         if (zoom !== this._lastZoom) {
             this._lastZoom = zoom;
             this._set1f(this._zoomLoc, zoom);
-        }
-        if (airiness !== this._lastAir) {
-            this._lastAir = airiness;
-            this._set1f(this._airinessLoc, airiness);
         }
         if (grain !== this._lastGrain) {
             this._lastGrain = grain;
@@ -242,10 +235,12 @@ class WatercolorOrbitEffect extends Shell.GLSLEffect {
                 this.set_uniform_float(this._palLocs[i], 4, vecs[i]);
         }
 
-        for (let i = 0; i < ORBIT_PLUME_COUNT; i++) {
-            this.set_uniform_float(this._posLocs[i], 4, posVecs[i]);
-            this.set_uniform_float(this._dirLocs[i], 4, dirVecs[i]);
-        }
+        // Only 5 compact FFI uniform calls/frame (down from 33!)
+        this.set_uniform_float(this._metaLoc, 4, orbitState.meta);
+        this.set_uniform_float(this._bBackLoc, 4, orbitState.boundsBack);
+        this.set_uniform_float(this._bFrontLoc, 4, orbitState.boundsFront);
+        this.set_uniform_float(this._posLoc, 4, orbitState.posFlat);
+        this.set_uniform_float(this._dirLoc, 4, orbitState.dirFlat);
 
         this.queue_repaint();
     }
@@ -259,6 +254,7 @@ class LavisIndicator extends PanelMenu.Button {
         this._settings = extension._settings;
         this._syncing = false;
         this._lastDotKey = '';
+        this._sliderTimers = new Set();
 
         const panelBox = new St.BoxLayout({
             style_class: 'lavis-panel-box',
@@ -476,7 +472,8 @@ class LavisIndicator extends PanelMenu.Button {
                 const q = Math.round(v * 20) / 20;
                 if (Math.abs(q - this._ext._cfg.renderScale) >= 0.01)
                     this._settings.set_double('render-scale', q);
-            }
+            },
+            120
         );
         this._fpsCtrl = this._addSlider(
             T('Frame rate', 'Fluidité'), 0, FPS_STOPS.length - 1, fpsToIndex(30),
@@ -513,7 +510,7 @@ class LavisIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(prefsItem);
     }
 
-    _addSlider(title, min, max, defaultVal, formatFn, onCommit) {
+    _addSlider(title, min, max, defaultVal, formatFn, onCommit, throttleMs = 33) {
         const item = new PopupMenu.PopupBaseMenuItem({
             activate: false,
             can_focus: false,
@@ -549,11 +546,36 @@ class LavisIndicator extends PanelMenu.Button {
             slider.addMark(normDefault);
 
         let dragging = false;
+        let pendingTimerId = 0;
+        let pendingVal = defaultVal;
+
+        const clearPending = () => {
+            if (pendingTimerId) {
+                this._sliderTimers.delete(pendingTimerId);
+                GLib.source_remove(pendingTimerId);
+                pendingTimerId = 0;
+            }
+        };
+
+        const scheduleCommit = val => {
+            pendingVal = val;
+            if (pendingTimerId)
+                return;
+            pendingTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, throttleMs, () => {
+                this._sliderTimers.delete(pendingTimerId);
+                pendingTimerId = 0;
+                onCommit(pendingVal);
+                return GLib.SOURCE_REMOVE;
+            });
+            this._sliderTimers.add(pendingTimerId);
+        };
+
         slider.connect('drag-begin', () => {
             dragging = true;
         });
         slider.connect('drag-end', () => {
             dragging = false;
+            clearPending();
             const val = min + slider.value * (max - min);
             onCommit(val);
         });
@@ -561,7 +583,7 @@ class LavisIndicator extends PanelMenu.Button {
             const val = min + slider.value * (max - min);
             valueLabel.text = formatFn(val);
             if (!this._syncing)
-                onCommit(val);
+                scheduleCommit(val);
         });
 
         container.add_child(header);
@@ -579,6 +601,13 @@ class LavisIndicator extends PanelMenu.Button {
                 valueLabel.text = formatFn(clamped);
             },
         };
+    }
+
+    destroy() {
+        for (const id of this._sliderTimers)
+            GLib.source_remove(id);
+        this._sliderTimers.clear();
+        super.destroy();
     }
 
     syncPanelDot() {
@@ -667,6 +696,7 @@ export default class LavisAquarelleLiveExtension extends Extension {
         this._bgSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
         this._actors = [];
         this._effects = [];
+        this._driftScratch = new Array(16).fill(0.0);
         this._orbitProjector = createOrbitProjector();
         this._indicator = null;
         this._timeSec = _savedTimeSec;
@@ -674,6 +704,7 @@ export default class LavisAquarelleLiveExtension extends Extension {
         this._occludedMonitors = new Set();
         this._allOccluded = false;
         this._occlusionTimerId = 0;
+        this._rebuildTimerId = 0;
         this._timeoutId = 0;
         this._timeline = null;
         this._timelineFrameId = 0;
@@ -737,7 +768,13 @@ export default class LavisAquarelleLiveExtension extends Extension {
             if (key === 'active')
                 this._syncActorVisibility();
 
-            if (key === 'render-scale' || key === 'motion') {
+            if (key === 'render-scale') {
+                this._scheduleRebuildActors();
+                if (this._indicator)
+                    this._indicator.syncFromSettings();
+                return;
+            }
+            if (key === 'motion') {
                 this._rebuildActors();
                 if (this._indicator)
                     this._indicator.syncFromSettings();
@@ -775,6 +812,10 @@ export default class LavisAquarelleLiveExtension extends Extension {
         if (this._occlusionTimerId) {
             GLib.source_remove(this._occlusionTimerId);
             this._occlusionTimerId = 0;
+        }
+        if (this._rebuildTimerId) {
+            GLib.source_remove(this._rebuildTimerId);
+            this._rebuildTimerId = 0;
         }
         if (this._indicator) {
             this._indicator.destroy();
@@ -821,6 +862,7 @@ export default class LavisAquarelleLiveExtension extends Extension {
             this._settingsChangedId = 0;
         }
         this._destroyActors();
+        this._driftScratch = null;
         this._orbitProjector = null;
         this._bgSettings = null;
         this._ifaceSettings = null;
@@ -1043,16 +1085,34 @@ export default class LavisAquarelleLiveExtension extends Extension {
             actor.visible = active;
     }
 
+    _scheduleRebuildActors() {
+        if (this._rebuildTimerId) {
+            GLib.source_remove(this._rebuildTimerId);
+            this._rebuildTimerId = 0;
+        }
+        this._rebuildTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+            this._rebuildTimerId = 0;
+            if (this._settings)
+                this._rebuildActors();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     _pushUniformsNow(forceAllMonitors = false) {
         const cfg = this._cfg;
+        if (this._effects.length === 0)
+            return;
+
         const isOrbit = cfg.motion === 'orbit';
-        let orbitTime = 0.0;
         let orbitState = null;
-        if (isOrbit && this._orbitProjector && this._effects.length > 0) {
-            orbitTime = this._timeSec * 0.50;
+        let driftFlat = null;
+        if (isOrbit && this._orbitProjector) {
+            const orbitTime = this._timeSec * 0.50;
             orbitState = this._orbitProjector.update(
-                orbitTime, cfg.orbitTilt, cfg.orbitRoll, cfg.orbitDepth, cfg.orbitSpread
+                orbitTime, cfg.orbitTilt, cfg.orbitRoll, cfg.orbitDepth, cfg.orbitSpread, cfg.airiness
             );
+        } else if (this._driftScratch) {
+            driftFlat = computeParallaxDrifts(this._timeSec, this._driftScratch);
         }
 
         for (let i = 0; i < this._effects.length; i++) {
@@ -1061,13 +1121,12 @@ export default class LavisAquarelleLiveExtension extends Extension {
                 continue;
             if (item.isOrbit && orbitState) {
                 item.effect.updateUniforms(
-                    orbitTime, item.aspect, this._currentDark,
-                    cfg.palette, cfg.zoom, cfg.airiness, cfg.grain,
-                    orbitState.posVecs, orbitState.dirVecs
+                    item.aspect, this._currentDark,
+                    cfg.palette, cfg.zoom, cfg.grain, orbitState
                 );
-            } else {
+            } else if (!item.isOrbit && driftFlat) {
                 item.effect.updateUniforms(
-                    this._timeSec, item.aspect, this._currentDark,
+                    driftFlat, item.aspect, this._currentDark,
                     cfg.palette, cfg.zoom, cfg.airiness, cfg.grain
                 );
             }

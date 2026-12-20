@@ -119,6 +119,14 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         });
         page.add(groupOrbit);
 
+        const sliderTimers = new Set();
+        window.connect('close-request', () => {
+            for (const id of sliderTimers)
+                GLib.source_remove(id);
+            sliderTimers.clear();
+            return false;
+        });
+
         function addOrbitSlider(title, subtitle, key, min, max, step, mark, fmt, quantize) {
             const row = new Adw.ActionRow({title, subtitle});
             const valLbl = new Gtk.Label({
@@ -138,6 +146,8 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
             });
             scale.add_mark(mark, Gtk.PositionType.BOTTOM, null);
             let syncing = false;
+            let timerId = 0;
+            let pendingVal = mark;
             const syncVal = () => {
                 syncing = true;
                 const v = settings.get_double(key);
@@ -149,11 +159,20 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
             scale.connect('value-changed', () => {
                 const v = scale.get_value();
                 valLbl.label = fmt(v);
-                if (!syncing) {
-                    const q = quantize(v);
+                if (syncing)
+                    return;
+                pendingVal = v;
+                if (timerId)
+                    return;
+                timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 33, () => {
+                    sliderTimers.delete(timerId);
+                    timerId = 0;
+                    const q = quantize(pendingVal);
                     if (Math.abs(q - settings.get_double(key)) >= step * 0.25)
                         settings.set_double(key, q);
-                }
+                    return GLib.SOURCE_REMOVE;
+                });
+                sliderTimers.add(timerId);
             });
             settings.connect(`changed::${key}`, syncVal);
             row.add_suffix(scale);

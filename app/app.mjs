@@ -524,7 +524,9 @@ app.connect('activate', () => {
     });
     page.add(groupSliders);
 
-    function addSliderRow(title, min, max, step, mark, fmt, onCommit, targetGroup = groupSliders) {
+    const sliderTimers = new Set();
+
+    function addSliderRow(title, min, max, step, mark, fmt, onCommit, targetGroup = groupSliders, throttleMs = 33) {
         const row = new Adw.ActionRow({title});
         const valLbl = new Gtk.Label({
             css_classes: ['lavis-slider-val'],
@@ -540,11 +542,24 @@ app.connect('activate', () => {
             adjustment: new Gtk.Adjustment({lower: min, upper: max, step_increment: step, page_increment: step * 2}),
         });
         scale.add_mark(mark, Gtk.PositionType.BOTTOM, null);
+
+        let timerId = 0;
+        let pendingVal = mark;
         scale.connect('value-changed', () => {
             const v = scale.get_value();
             valLbl.label = fmt(v);
-            if (!syncing)
-                onCommit(v);
+            if (syncing)
+                return;
+            pendingVal = v;
+            if (timerId)
+                return;
+            timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, throttleMs, () => {
+                sliderTimers.delete(timerId);
+                timerId = 0;
+                onCommit(pendingVal);
+                return GLib.SOURCE_REMOVE;
+            });
+            sliderTimers.add(timerId);
         });
         row.add_suffix(scale);
         row.add_suffix(valLbl);
@@ -556,6 +571,13 @@ app.connect('activate', () => {
             },
         };
     }
+
+    win.connect('close-request', () => {
+        for (const id of sliderTimers)
+            GLib.source_remove(id);
+        sliderTimers.clear();
+        return false;
+    });
 
     const orbitTiltCtrl = addSliderRow(
         T('3D axis tilt', 'Inclinaison 3D'), 0.0, 62.0, 1.0, 26.0,
@@ -641,7 +663,9 @@ app.connect('activate', () => {
             const q = Math.round(v * 20) / 20;
             if (Math.abs(q - settings.get_double('render-scale')) >= 0.01)
                 settings.set_double('render-scale', q);
-        }
+        },
+        groupSliders,
+        120
     );
     const fpsCtrl = addSliderRow(
         T('Frame rate', 'Fluidité'), 0, FPS_STOPS.length - 1, 1, fpsToIndex(30),
