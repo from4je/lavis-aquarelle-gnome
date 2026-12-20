@@ -2,7 +2,7 @@
 
 A real-time GPU **GLSL organic watercolor live wallpaper** extension and **airy 1080p static wallpaper suite** for **GNOME Shell 48, 49 & 50** — companion desktop project to [from4je/lavis-aquarelle](https://github.com/from4je/lavis-aquarelle).
 
-![Lavis Aquarelle Live Wallpaper & Top-Bar Controls on GNOME Shell 50](docs/preview-dark.png)
+![Lavis Aquarelle for GNOME — 9 Animated Live GLSL Watercolor Palettes (4-Direction Parallax)](docs/preview-live.gif)
 
 ## Features
 
@@ -17,7 +17,13 @@ A real-time GPU **GLSL organic watercolor live wallpaper** extension and **airy 
 - **Airy high-contrast static 1080p wallpapers** — optional standalone 1-core Python generator producing all 18 paired Light & Dark PNGs (~55–60% bare cotton paper) plus GNOME Appearance & 24h Solar XML entries, automatically kept in sync with your active palette.
 - **Standalone WebGL preview** — open `preview/live-shader-preview.html` in any browser to test the shader live before installing.
 
-![Airy High-Contrast Static 1080p Wallpaper Samples](docs/preview-static.png)
+## Top-Bar Quick Setup
+
+![Lavis Aquarelle Native Top-Bar Setup Menu on GNOME Shell 50](docs/preview-dark.png)
+
+## Airy Static 1080p Wallpapers
+
+![All 9 Airy High-Contrast Static 1080p Wallpapers (Dark & Light)](docs/preview-static.png)
 
 ## Included Palettes
 
