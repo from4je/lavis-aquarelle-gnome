@@ -50,8 +50,8 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         const activeRow = new Adw.SwitchRow({
             title: T('Live wallpaper enabled (GLSL)', 'Fond animé actif (GLSL)'),
             subtitle: T(
-                'Turn off to display the airy static 1080p wallpaper underneath (0% GPU)',
-                'Désactiver pour afficher le fond statique 1080p dessous (0 % GPU)'
+                'Turn off to display the airy native-resolution static wallpaper underneath (0% GPU)',
+                'Désactiver pour afficher le fond statique haute définition dessous (0 % GPU)'
             ),
         });
         settings.bind('active', activeRow, 'active', Gio.SettingsBindFlags.DEFAULT);
@@ -154,9 +154,9 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
 
         const fpsRow = new Adw.SpinRow({
             title: T('Frame rate (FPS)', 'Images par seconde (FPS)'),
-            subtitle: T('30 fps recommended for low GPU usage', '30 ips recommandé (très économe sur GPU)'),
+            subtitle: T('0 = Auto VSync (match monitor Hz), or 15–240 fps (30 fps low battery)', '0 = Auto VSync (fréquence de l’écran), ou 15–240 ips (30 ips économe)'),
             adjustment: new Gtk.Adjustment({
-                lower: 15, upper: 60, step_increment: 5, page_increment: 10,
+                lower: 0, upper: 240, step_increment: 5, page_increment: 15,
                 value: settings.get_int('fps'),
             }),
         });
@@ -207,8 +207,8 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         const syncStaticRow = new Adw.SwitchRow({
             title: T('Sync static GNOME wallpaper', 'Synchroniser le fond d’écran statique'),
             subtitle: T(
-                'Keep GNOME static Light/Dark 1080p wallpapers matched to the active palette',
-                'Met aussi à jour le PNG 1080p GNOME lors d’un changement de palette'
+                'Keep GNOME static Light/Dark wallpapers matched to the active palette',
+                'Met aussi à jour le PNG statique GNOME lors d’un changement de palette'
             ),
         });
         settings.bind('sync-static', syncStaticRow, 'active', Gio.SettingsBindFlags.DEFAULT);

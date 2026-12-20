@@ -24,7 +24,7 @@ for arg in "$@"; do
     --no-enable)   ENABLE_EXT=0 ;;
     -h|--help)
       echo "Usage: ./install.sh [--with-static] [--no-enable]"
-      echo "  --with-static  Also generate all 18 airy 1080p static PNG wallpapers (requires numpy & Pillow)"
+      echo "  --with-static  Also generate all 18 airy native-resolution static PNG wallpapers (requires numpy & Pillow)"
       echo "  --no-enable    Install files without enabling the extension automatically"
       exit 0
       ;;
@@ -61,7 +61,7 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 if [ "$WITH_STATIC" -eq 1 ]; then
-  echo "Generating 18 airy 1920x1080 static wallpapers (1 CPU core) ..."
+  echo "Generating 18 airy native-resolution static wallpapers (1 CPU core) ..."
   OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 \
     nice -n 10 python3 "$ROOT/scripts/generate_wallpapers.py" --out-dir "$BG_DST" --prop-dir "$PROP_DST"
 fi

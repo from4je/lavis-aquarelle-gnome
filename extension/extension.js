@@ -38,6 +38,28 @@ const PALETTES = [
     {slug: 'alphabet',   name: 'Lavis Alphabet',   dotDark: '#4285f4', dotLight: '#4285f4', swatches: ['#4285f4', '#ea4335', '#fbbc05', '#34a853']},
 ];
 
+// 0 = Auto (native display VSync via Clutter.Timeline: 60Hz, 120Hz, 144Hz, 240Hz, VRR...)
+const FPS_STOPS = [15, 20, 24, 30, 45, 60, 75, 90, 120, 144, 165, 240, 0];
+
+function fpsToIndex(fps) {
+    if (fps <= 0)
+        return FPS_STOPS.length - 1;
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < FPS_STOPS.length - 1; i++) {
+        const d = Math.abs(FPS_STOPS[i] - fps);
+        if (d < bestDist) {
+            bestDist = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+function formatFps(fps) {
+    return fps <= 0 ? T('Auto (VSync)', 'Auto (écran)') : `${fps} ${T('fps', 'ips')}`;
+}
+
 const MODES = [
     {id: 'auto',  short: T('Auto', 'Auto'),            label: T('Auto (follow GNOME theme)', 'Auto (suit le thème GNOME)')},
     {id: 'solar', short: T('Solar 24h', 'Solaire 24h'), label: T('24h Solar Cycle', 'Cycle Solaire 24h')},
@@ -312,10 +334,10 @@ class LavisIndicator extends PanelMenu.Button {
             }
         );
         this._fpsCtrl = this._addSlider(
-            T('Frame rate', 'Fluidité'), 15, 60, 30,
-            v => `${Math.round(v / 5) * 5} ${T('fps', 'ips')}`,
+            T('Frame rate', 'Fluidité'), 0, FPS_STOPS.length - 1, fpsToIndex(30),
+            v => formatFps(FPS_STOPS[Math.max(0, Math.min(FPS_STOPS.length - 1, Math.round(v)))]),
             v => {
-                const q = Math.max(15, Math.min(60, Math.round(v / 5) * 5));
+                const q = FPS_STOPS[Math.max(0, Math.min(FPS_STOPS.length - 1, Math.round(v)))];
                 if (q !== this._ext._cfg.fps)
                     this._settings.set_int('fps', q);
             }
@@ -458,7 +480,7 @@ class LavisIndicator extends PanelMenu.Button {
             this._airCtrl.setValue(cfg.airiness);
             this._grainCtrl.setValue(cfg.grain);
             this._scaleCtrl.setValue(cfg.renderScale);
-            this._fpsCtrl.setValue(cfg.fps);
+            this._fpsCtrl.setValue(fpsToIndex(cfg.fps));
         } finally {
             this._syncing = false;
         }
@@ -485,6 +507,8 @@ export default class LavisAquarelleLiveExtension extends Extension {
         this._allOccluded = false;
         this._occlusionTimerId = 0;
         this._timeoutId = 0;
+        this._timeline = null;
+        this._timelineFrameId = 0;
         this._solarCachedDark = 1.0;
         this._solarCacheUs = 0;
 
@@ -854,20 +878,20 @@ export default class LavisAquarelleLiveExtension extends Extension {
     }
 
     _rebuildActors() {
+        const hadTimeline = Boolean(this._timeline);
+        if (hadTimeline)
+            this._stopTimer();
         this._destroyActors();
         const bgGroup = Main.layoutManager._backgroundGroup;
         if (!bgGroup)
             return;
 
         const active = this._cfg.active;
-        const userScale = Math.max(0.5, Math.min(1.0, this._cfg.renderScale));
+        const effScale = Math.max(0.5, Math.min(1.0, this._cfg.renderScale));
         const monitors = Main.layoutManager.monitors;
         for (let mIdx = 0; mIdx < monitors.length; mIdx++) {
             const monitor = monitors[mIdx];
-            // Smart HiDPI cap when userScale < 1.0 prevents 4K monitors burning 4x GPU watts
-            const effScale = userScale < 0.999
-                ? Math.min(userScale, 1920 / Math.max(monitor.width, 1))
-                : 1.0;
+            // Scales proportionally to each monitor's true native resolution (1080p, 1440p, 4K, 5K, ultrawide)
             const w = Math.max(1, Math.round(monitor.width * effScale));
             const h = Math.max(1, Math.round(monitor.height * effScale));
 
@@ -891,6 +915,8 @@ export default class LavisAquarelleLiveExtension extends Extension {
             this._effects.push({effect, aspect, monitorIndex: mIdx});
         }
         this._pushUniformsNow(true);
+        if (hadTimeline)
+            this._restartTimer();
     }
 
     _stopTimer() {
@@ -898,15 +924,61 @@ export default class LavisAquarelleLiveExtension extends Extension {
             GLib.source_remove(this._timeoutId);
             this._timeoutId = 0;
         }
+        if (this._timeline) {
+            if (this._timelineFrameId) {
+                this._timeline.disconnect(this._timelineFrameId);
+                this._timelineFrameId = 0;
+            }
+            this._timeline.stop();
+            this._timeline = null;
+        }
     }
 
     _ensureRunningOrRepaint() {
         if (!this._cfg.active)
             return;
-        if (!this._timeoutId)
+        if (!this._timeoutId && !this._timeline)
             this._restartTimer();
         else
             this._pushUniformsNow(true);
+    }
+
+    _tickFrame() {
+        if (!this._settings || !this._cfg.active) {
+            this._stopTimer();
+            return false;
+        }
+
+        const nowUs = GLib.get_monotonic_time();
+        const dt = Math.min(0.25, Math.max(0.0, (nowUs - this._lastTickUs) / 1000000.0));
+        this._lastTickUs = nowUs;
+
+        const effPaused = this._isAllEffectivelyPaused();
+        if (!effPaused)
+            this._timeSec += dt * this._cfg.speed;
+
+        const tDark = this._targetDarkMix();
+        const darkFading = Math.abs(tDark - this._currentDark) >= 0.002;
+        if (darkFading)
+            this._currentDark += (tDark - this._currentDark) * Math.min(1.0, dt * 2.8);
+        else
+            this._currentDark = tDark;
+
+        this._pushUniformsNow(darkFading);
+
+        const isDarkNow = this._currentDark >= 0.5;
+        if (isDarkNow !== this._lastDotDark) {
+            this._lastDotDark = isDarkNow;
+            if (this._indicator)
+                this._indicator.syncPanelDot();
+        }
+
+        // Sleep completely at 0% GPU / 0% CPU when paused, occluded, or Reduce-Motion is active!
+        if (effPaused && !darkFading) {
+            this._stopTimer();
+            return false;
+        }
+        return true;
     }
 
     _restartTimer() {
@@ -922,46 +994,29 @@ export default class LavisAquarelleLiveExtension extends Extension {
             return;
         }
 
-        const fps = Math.max(10, Math.min(60, this._cfg.fps));
-        const intervalMs = Math.max(16, Math.round(1000 / fps));
         this._lastTickUs = GLib.get_monotonic_time();
 
+        // Auto VSync mode (fps == 0): bind directly to Clutter's hardware VSync frame clock (60–240+ Hz / VRR!)
+        if (this._cfg.fps <= 0 && this._actors.length > 0) {
+            const tl = new Clutter.Timeline({
+                actor: this._actors[0],
+                duration: 1000,
+                repeat_count: -1,
+            });
+            this._timeline = tl;
+            this._timelineFrameId = tl.connect('new-frame', () => {
+                this._tickFrame();
+            });
+            tl.start();
+            return;
+        }
+
+        const fps = Math.max(15, Math.min(240, this._cfg.fps));
+        const intervalMs = Math.max(4, Math.round(1000 / fps));
+
         this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, intervalMs, () => {
-            if (!this._settings || !this._cfg.active) {
-                this._timeoutId = 0;
+            if (!this._tickFrame())
                 return GLib.SOURCE_REMOVE;
-            }
-
-            const nowUs = GLib.get_monotonic_time();
-            const dt = Math.min(0.25, Math.max(0.0, (nowUs - this._lastTickUs) / 1000000.0));
-            this._lastTickUs = nowUs;
-
-            const effPaused = this._isAllEffectivelyPaused();
-            if (!effPaused)
-                this._timeSec += dt * this._cfg.speed;
-
-            const tDark = this._targetDarkMix();
-            const darkFading = Math.abs(tDark - this._currentDark) >= 0.002;
-            if (darkFading)
-                this._currentDark += (tDark - this._currentDark) * Math.min(1.0, dt * 2.8);
-            else
-                this._currentDark = tDark;
-
-            this._pushUniformsNow(darkFading);
-
-            const isDarkNow = this._currentDark >= 0.5;
-            if (isDarkNow !== this._lastDotDark) {
-                this._lastDotDark = isDarkNow;
-                if (this._indicator)
-                    this._indicator.syncPanelDot();
-            }
-
-            // Sleep completely at 0% GPU / 0% CPU when paused, occluded, or Reduce-Motion is active!
-            if (effPaused && !darkFading) {
-                this._timeoutId = 0;
-                return GLib.SOURCE_REMOVE;
-            }
-
             return GLib.SOURCE_CONTINUE;
         });
     }

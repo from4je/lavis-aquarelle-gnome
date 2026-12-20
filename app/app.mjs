@@ -24,6 +24,27 @@ const PALETTES = [
     {slug: 'alphabet',   name: 'Alphabet',   swatches: ['#4285f4', '#ea4335', '#fbbc05', '#34a853']},
 ];
 
+const FPS_STOPS = [15, 20, 24, 30, 45, 60, 75, 90, 120, 144, 165, 240, 0];
+
+function fpsToIndex(fps) {
+    if (fps <= 0)
+        return FPS_STOPS.length - 1;
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < FPS_STOPS.length - 1; i++) {
+        const d = Math.abs(FPS_STOPS[i] - fps);
+        if (d < bestDist) {
+            bestDist = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+function formatFps(fps) {
+    return fps <= 0 ? T('Auto', 'Auto') : `${fps} ${T('fps', 'ips')}`;
+}
+
 const MODES = [
     {id: 'auto',  label: T('Auto (GNOME theme)', 'Auto (thème GNOME)')},
     {id: 'solar', label: T('24h Solar Cycle', 'Cycle Solaire 24h')},
@@ -372,8 +393,8 @@ app.connect('activate', () => {
     const activeRow = new Adw.SwitchRow({
         title: T('Live GLSL wallpaper', 'Fond animé actif (GLSL)'),
         subtitle: T(
-            'Turn off to reveal the airy 1080p static wallpaper underneath (0% GPU)',
-            'Désactiver pour afficher le fond statique 1080p dessous (0 % GPU)'
+            'Turn off to reveal the airy static wallpaper underneath (0% GPU)',
+            'Désactiver pour afficher le fond statique dessous (0 % GPU)'
         ),
         active: settings.get_boolean('active'),
     });
@@ -545,10 +566,10 @@ app.connect('activate', () => {
         }
     );
     const fpsCtrl = addSliderRow(
-        T('Frame rate', 'Fluidité'), 15, 60, 5, 30,
-        v => `${Math.round(v / 5) * 5} ${T('fps', 'ips')}`,
+        T('Frame rate', 'Fluidité'), 0, FPS_STOPS.length - 1, 1, fpsToIndex(30),
+        v => formatFps(FPS_STOPS[Math.max(0, Math.min(FPS_STOPS.length - 1, Math.round(v)))]),
         v => {
-            const q = Math.max(15, Math.min(60, Math.round(v / 5) * 5));
+            const q = FPS_STOPS[Math.max(0, Math.min(FPS_STOPS.length - 1, Math.round(v)))];
             if (q !== settings.get_int('fps'))
                 settings.set_int('fps', q);
         }
@@ -575,7 +596,7 @@ app.connect('activate', () => {
     groupDesktop.add(indicatorRow);
 
     const syncStaticRow = new Adw.SwitchRow({
-        title: T('Sync static 1080p wallpaper', 'Synchroniser le fond statique 1080p'),
+        title: T('Sync static wallpaper', 'Synchroniser le fond statique'),
         subtitle: T('Keep GNOME static backgrounds aligned with the active palette', 'Aligne automatiquement le fond statique GNOME sur la palette active'),
     });
     settings.bind('sync-static', syncStaticRow, 'active', Gio.SettingsBindFlags.DEFAULT);
@@ -598,7 +619,7 @@ app.connect('activate', () => {
             if (!key || key === 'render-scale')
                 scaleCtrl.setValue(settings.get_double('render-scale'));
             if (!key || key === 'fps')
-                fpsCtrl.setValue(settings.get_int('fps'));
+                fpsCtrl.setValue(fpsToIndex(settings.get_int('fps')));
 
             if (!key || key === 'mode') {
                 const modeId = settings.get_string('mode');

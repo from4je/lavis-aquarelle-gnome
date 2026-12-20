@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """
-Lavis Aquarelle GNOME — Standalone Airy 1920x1080 Static Wallpaper Generator (1 CPU core)
+Lavis Aquarelle GNOME — Standalone Native-Resolution Static Wallpaper Generator (1 CPU core)
 
 Generates 9 paired Light & Dark (18 total) airy, high-contrast fine-art watercolor PNG
-wallpapers (~55-60% bare cold-press cotton paper), registers them in GNOME Appearance
-settings, and writes a 24-hour Solar Cycle XML wallpaper.
+wallpapers (~55-60% bare cold-press cotton paper) at your display's native resolution
+(1080p, 1440p, 4K, 5K, or ultrawide), registers them in GNOME Appearance settings, and
+writes a 24-hour Solar Cycle XML wallpaper.
 
 Dependencies: Python 3, numpy, Pillow
 Usage:
-  python3 scripts/generate_wallpapers.py
-  python3 scripts/generate_wallpapers.py --collections aquarelle boreal alphabet
-  python3 scripts/generate_wallpapers.py --width 2560 --height 1440
+  python3 scripts/generate_wallpapers.py                                  # auto-detects screen resolution
+  python3 scripts/generate_wallpapers.py --width 3840 --height 2160       # explicit 4K UHD
+  python3 scripts/generate_wallpapers.py --collections aquarelle boreal   # specific palettes only
 """
 import argparse
+import glob
 import os
+import re
+import subprocess
 import time
+import xml.etree.ElementTree as ET
 
 # Strictly cap numerical threads to 1 CPU core
 os.environ["OMP_NUM_THREADS"] = "1"
@@ -443,7 +448,8 @@ def render_desktop_png(cfg, out_path, is_dark=False, width=1920, height=1080):
         [(0.64, 0.58, 0.20, 0.17, -0.28, 1.02), (0.40, 0.26, 0.14, 0.13, 0.30, 0.74)],
     ]
 
-    rw = min(width, 1280)
+    # Scale internal wash resolution cleanly with target display (sharp on 1080p, 1440p, 4K & ultrawide!)
+    rw = min(width, max(1280, min(2560, int(round(width * 0.67)))))
     rh = max(1, round(rw * height / float(width)))
     for idx, (wash, lobes) in enumerate(zip(cfg["washes"], layout)):
         c_in, c_md, c_ed, op_home = wash
@@ -520,14 +526,66 @@ def write_gnome_xml(bg_dir, prop_dir):
     print(f"Registered GNOME Appearance XML: {prop_xml}")
 
 
+def detect_display_resolution(fallback=(2560, 1440)):
+    """Auto-detect the largest connected display resolution (GNOME monitors.xml, DRM, or xrandr)."""
+    best = (0, 0)
+    # 1. GNOME Mutter monitors.xml (works cleanly on Wayland without X11)
+    mon_xml = os.path.expanduser("~/.config/monitors.xml")
+    if os.path.exists(mon_xml):
+        try:
+            root = ET.parse(mon_xml).getroot()
+            for mode in root.findall(".//mode"):
+                w_el, h_el = mode.find("width"), mode.find("height")
+                if w_el is not None and h_el is not None:
+                    w, h = int(w_el.text), int(h_el.text)
+                    if w * h > best[0] * best[1]:
+                        best = (w, h)
+        except Exception:
+            pass
+    # 2. Linux DRM connected modes (Wayland-native fallback)
+    if best[0] == 0:
+        for status_p in glob.glob("/sys/class/drm/card*-*/status"):
+            try:
+                with open(status_p, encoding="utf-8") as sf:
+                    if sf.read().strip() != "connected":
+                        continue
+                modes_p = os.path.join(os.path.dirname(status_p), "modes")
+                with open(modes_p, encoding="utf-8") as f:
+                    first = f.readline().strip()
+                m = re.match(r"^(\d+)x(\d+)", first)
+                if m:
+                    w, h = int(m.group(1)), int(m.group(2))
+                    if w * h > best[0] * best[1]:
+                        best = (w, h)
+            except Exception:
+                pass
+    # 3. xrandr fallback
+    if best[0] == 0:
+        try:
+            out = subprocess.check_output(["xrandr", "--current"], stderr=subprocess.DEVNULL, text=True)
+            for m in re.finditer(r"(\d{3,5})x(\d{3,5})\s+\d+\.\d+\*", out):
+                w, h = int(m.group(1)), int(m.group(2))
+                if w * h > best[0] * best[1]:
+                    best = (w, h)
+        except Exception:
+            pass
+    return best if best[0] >= 640 and best[1] >= 480 else fallback
+
+
 def main():
-    p = argparse.ArgumentParser(description="Generate airy 1080p Lavis Aquarelle static wallpapers for GNOME.")
+    p = argparse.ArgumentParser(description="Generate airy native-resolution Lavis Aquarelle static wallpapers for GNOME.")
     p.add_argument("--collections", nargs="*", help="Filter specific collection slugs (default: all 9)")
-    p.add_argument("--width", type=int, default=1920)
-    p.add_argument("--height", type=int, default=1080)
+    p.add_argument("--width", type=int, default=0, help="Target width in pixels (0 = auto-detect display)")
+    p.add_argument("--height", type=int, default=0, help="Target height in pixels (0 = auto-detect display)")
     p.add_argument("--out-dir", default=os.path.expanduser("~/.local/share/backgrounds/lavis-aquarelle"))
     p.add_argument("--prop-dir", default=os.path.expanduser("~/.local/share/gnome-background-properties"))
     args = p.parse_args()
+
+    if args.width <= 0 or args.height <= 0:
+        dw, dh = detect_display_resolution()
+        args.width = args.width if args.width > 0 else dw
+        args.height = args.height if args.height > 0 else dh
+    print(f"Target static wallpaper resolution: {args.width}x{args.height}")
 
     os.makedirs(args.out_dir, exist_ok=True)
     os.makedirs(args.prop_dir, exist_ok=True)

@@ -59,15 +59,15 @@
     </key>
     <key name="fps" type="i">
       <default>30</default>
-      <range min="10" max="60"/>
+      <range min="0" max="240"/>
       <summary>Frames per second</summary>
-      <description>GPU shader refresh rate in frames per second (30 fps recommended).</description>
+      <description>Target GPU shader refresh rate (0 = Auto VSync matching display Hz, or 15–240 fps).</description>
     </key>
     <key name="render-scale" type="d">
       <default>0.75</default>
       <range min="0.5" max="1.0"/>
       <summary>GPU render resolution scale</summary>
-      <description>Internal shader FBO scale upscaled smoothly by the GPU (0.50 = ultra-low battery, 0.75 = crisp &amp; fast recommended, 1.00 = native pixel resolution).</description>
+      <description>Internal shader FBO scale relative to each monitor's native resolution (1080p, 1440p, 4K, ultrawide).</description>
     </key>
     <key name="sync-static" type="b">
       <default>true</default>
