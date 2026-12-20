@@ -67,11 +67,14 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
             model: Gtk.StringList.new(PALETTES),
             selected: settings.get_int('palette'),
         });
+        const settingsIds = [];
+        const connectSetting = (sig, cb) => settingsIds.push(settings.connect(sig, cb));
+
         paletteRow.connect('notify::selected', () => {
             if (settings.get_int('palette') !== paletteRow.selected)
                 settings.set_int('palette', paletteRow.selected);
         });
-        settings.connect('changed::palette', () => {
+        connectSetting('changed::palette', () => {
             paletteRow.selected = settings.get_int('palette');
         });
         groupAppearance.add(paletteRow);
@@ -88,7 +91,7 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
             if (chosen && settings.get_string('mode') !== chosen.id)
                 settings.set_string('mode', chosen.id);
         });
-        settings.connect('changed::mode', () => {
+        connectSetting('changed::mode', () => {
             const idx = Math.max(0, MODES.findIndex(m => m.id === settings.get_string('mode')));
             modeRow.selected = idx;
         });
@@ -119,11 +122,16 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         });
         page.add(groupOrbit);
 
-        const sliderTimers = new Set();
+        const sliderTimers = new Map();
         window.connect('close-request', () => {
-            for (const id of sliderTimers)
+            for (const [id, flushFn] of sliderTimers) {
                 GLib.source_remove(id);
+                flushFn();
+            }
             sliderTimers.clear();
+            for (const sid of settingsIds)
+                settings.disconnect(sid);
+            settingsIds.length = 0;
             return false;
         });
 
@@ -148,6 +156,11 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
             let syncing = false;
             let timerId = 0;
             let pendingVal = mark;
+            const commitNow = () => {
+                const q = quantize(pendingVal);
+                if (Math.abs(q - settings.get_double(key)) >= step * 0.25)
+                    settings.set_double(key, q);
+            };
             const syncVal = () => {
                 syncing = true;
                 const v = settings.get_double(key);
@@ -167,14 +180,15 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
                 timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 33, () => {
                     sliderTimers.delete(timerId);
                     timerId = 0;
-                    const q = quantize(pendingVal);
-                    if (Math.abs(q - settings.get_double(key)) >= step * 0.25)
-                        settings.set_double(key, q);
+                    commitNow();
                     return GLib.SOURCE_REMOVE;
                 });
-                sliderTimers.add(timerId);
+                sliderTimers.set(timerId, () => {
+                    timerId = 0;
+                    commitNow();
+                });
             });
-            settings.connect(`changed::${key}`, syncVal);
+            connectSetting(`changed::${key}`, syncVal);
             row.add_suffix(scale);
             row.add_suffix(valLbl);
             groupOrbit.add(row);
@@ -209,7 +223,7 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
             v => Math.round(v * 20) / 20
         );
 
-        settings.connect('changed::motion', () => {
+        connectSetting('changed::motion', () => {
             const m = settings.get_string('motion');
             const idx = Math.max(0, MOTIONS.findIndex(item => item.id === m));
             motionRow.selected = idx;

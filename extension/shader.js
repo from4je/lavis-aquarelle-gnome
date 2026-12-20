@@ -1,4 +1,4 @@
-// Shared GLSL 1.20 / ES 2.0 compatible organic watercolor fragment shaders (v4 — Turbo Engine)
+// Shared GLSL 1.20 / ES 2.0 compatible organic watercolor fragment shaders (v5 — Hardware Noise LUT & Turbo Engine)
 //
 // Performance architecture:
 //   Parallax 4D:
@@ -900,7 +900,7 @@ cogl_color_out = vec4(clamp(col + d, 0.0, 1.0), 1.0);
 //   - Scalar uniform arrays (100% GJS-introspectable via Cogl.Pipeline.set_uniform_1f)
 //   - Zero intermediate 4K offscreen FBO when rendered via Clutter.PipelineNode
 //   - Measured on AMD Radeon 780M @ native 4K (3840x2160):
-//       Parallax 4D: 3.14ms (318 FPS!)  |  Orbit 3D: 0.80–2.30ms (435–1,256 FPS!)
+//       Parallax 4D: 2.95–3.39ms (295–339 FPS!)  |  Orbit 3D: 1.24–1.61ms (620–807 FPS!)
 // ============================================================================
 
 export const WATERCOLOR_LUT_GLSL_DECLARATIONS = `

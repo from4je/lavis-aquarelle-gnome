@@ -524,7 +524,7 @@ app.connect('activate', () => {
     });
     page.add(groupSliders);
 
-    const sliderTimers = new Set();
+    const sliderTimers = new Map();
 
     function addSliderRow(title, min, max, step, mark, fmt, onCommit, targetGroup = groupSliders, throttleMs = 33) {
         const row = new Adw.ActionRow({title});
@@ -559,7 +559,10 @@ app.connect('activate', () => {
                 onCommit(pendingVal);
                 return GLib.SOURCE_REMOVE;
             });
-            sliderTimers.add(timerId);
+            sliderTimers.set(timerId, () => {
+                timerId = 0;
+                onCommit(pendingVal);
+            });
         });
         row.add_suffix(scale);
         row.add_suffix(valLbl);
@@ -572,10 +575,17 @@ app.connect('activate', () => {
         };
     }
 
+    let settingsChangedId = 0;
     win.connect('close-request', () => {
-        for (const id of sliderTimers)
+        for (const [id, flushFn] of sliderTimers) {
             GLib.source_remove(id);
+            flushFn();
+        }
         sliderTimers.clear();
+        if (settingsChangedId) {
+            settings.disconnect(settingsChangedId);
+            settingsChangedId = 0;
+        }
         return false;
     });
 
@@ -807,7 +817,7 @@ app.connect('activate', () => {
         settings.set_double('orbit-spread', 1.05);
     });
 
-    settings.connect('changed', (_s, key) => refreshUi(key));
+    settingsChangedId = settings.connect('changed', (_s, key) => refreshUi(key));
     refreshUi(null);
 
     toolbarView.set_content(outerBox);

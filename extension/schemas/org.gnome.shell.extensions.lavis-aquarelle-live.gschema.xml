@@ -40,7 +40,7 @@
         <choice value="orbit"/>
       </choices>
       <summary>Motion style</summary>
-      <description>parallax drifts 4 watercolor cloud planes in 4 directions; orbit revolves 16 3D watercolor plumes around a tilted central vertical axis.</description>
+      <description>parallax drifts 4 watercolor cloud planes in 4 directions; orbit revolves 12 3D watercolor plumes around a tilted central vertical axis.</description>
     </key>
     <key name="orbit-tilt" type="d">
       <default>26.0</default>
