@@ -4,9 +4,17 @@ A real-time GPU **GLSL organic watercolor live wallpaper** extension, native **G
 
 ## Live GLSL Watercolor in Action
 
+### 4D Parallax Mode
+
 | Dark Mode (`Lavis Aquarelle`) | Light Mode (`Lavis Aquarelle`) |
 | :---: | :---: |
-| ![Lavis Aquarelle Dark Live GLSL Wallpaper](docs/preview-live-dark.gif) | ![Lavis Aquarelle Light Live GLSL Wallpaper](docs/preview-live-light.gif) |
+| ![Lavis Aquarelle Dark — 4D Parallax Live GLSL](docs/preview-live-dark.gif) | ![Lavis Aquarelle Light — 4D Parallax Live GLSL](docs/preview-live-light.gif) |
+
+### 3D Orbit Mode (Tilted Central Axis)
+
+| Dark Mode (`Lavis Aquarelle`) | Light Mode (`Lavis Aquarelle`) |
+| :---: | :---: |
+| ![Lavis Aquarelle Dark — 3D Orbit Live GLSL](docs/preview-orbit-dark.gif) | ![Lavis Aquarelle Light — 3D Orbit Live GLSL](docs/preview-orbit-light.gif) |
 
 ## Included Palettes (All 9 Dark & Light Themes)
 
