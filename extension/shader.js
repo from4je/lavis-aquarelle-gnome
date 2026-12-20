@@ -534,6 +534,7 @@ export function createOrbitProjector() {
         layerLobe: pl.layer + (0.14 * Math.sin(pl.seed) + 0.5),
         z: 0,
     }));
+    const order = projected.slice();
     const posFlat = new Array(ORBIT_PLUME_COUNT * 4).fill(0.0);
     const dirFlat = new Array(ORBIT_PLUME_COUNT * 4).fill(0.0);
     const boundsBack = [0.0, 0.0, 0.0, 0.0];
@@ -627,13 +628,14 @@ export function createOrbitProjector() {
                 item.z = wz;
             }
 
-            projected.sort((a, b) => a.z - b.z);
+            // Sort separate reference array so projected[i] ALWAYS keeps ORBIT_PLUMES[i]'s seed & color layer!
+            order.sort((a, b) => a.z - b.z);
 
             let bMinX = 1e9, bMaxX = -1e9, bMinY = 1e9, bMaxY = -1e9;
             let fMinX = 1e9, fMaxX = -1e9, fMinY = 1e9, fMaxY = -1e9;
 
             for (let i = 0; i < ORBIT_PLUME_COUNT; i++) {
-                const it = projected[i];
+                const it = order[i];
                 const o = i * 4;
                 posFlat[o]     = it.sx;
                 posFlat[o + 1] = it.sy;
@@ -666,8 +668,8 @@ export function createOrbitProjector() {
             meta[0] = morphT;
             meta[1] = -morphT * 0.65;
             meta[2] = 0.27 + (clampedAir - 0.5) * 0.16;
-            // Exact C1 zero-pop boundary: guaranteed >= projected[5].depth01 so crossing 5->6 starts at det = 0!
-            meta[3] = Math.min(0.78, Math.max(0.46, projected[5].depth01));
+            // Exact C1 zero-pop boundary: guaranteed >= order[5].depth01 so crossing 5->6 starts at det = 0!
+            meta[3] = Math.min(0.78, Math.max(0.46, order[5].depth01));
 
             return {posFlat, dirFlat, boundsBack, boundsFront, meta};
         },
