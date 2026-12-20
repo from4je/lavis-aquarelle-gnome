@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Syncs extension/shader.js (Parallax 4D + Two-Hemisphere Orbit 3D GLSL, PALETTE_DATA,
-// PARALLAX_LAYERS, ORBIT_PLUMES) into preview/live-shader-preview.html.
+// Syncs extension/shader.js (v5 Hardware 256x256 Noise LUT Parallax 4D + Orbit 3D GLSL,
+// PALETTE_DATA, PARALLAX_LAYERS, ORBIT_PLUMES) into preview/live-shader-preview.html.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,15 +11,17 @@ const htmlPath = path.join(root, 'preview', 'live-shader-preview.html');
 
 const mod = await import(pathToFileURL(shaderPath).href + '?v=' + Date.now());
 
-function toWebGLFrag(decls, code) {
+function toWebGLLutFrag(decls, code) {
+  const wDecls = decls.replaceAll('cogl_sampler0', 'u_lut');
   const body = code
     .replaceAll('cogl_tex_coord_in[0].xy', 'v_uv')
+    .replaceAll('cogl_sampler0', 'u_lut')
     .replaceAll('cogl_color_out', 'gl_FragColor');
-  return `precision highp float;\nvarying vec2 v_uv;\n${decls}\nvoid main() {\n${body}\n}\n`;
+  return `precision highp float;\nvarying vec2 v_uv;\nuniform sampler2D u_lut;\n${wDecls}\nvoid main() {\n${body}\n}\n`;
 }
 
-const fragParallax = toWebGLFrag(mod.WATERCOLOR_GLSL_DECLARATIONS, mod.WATERCOLOR_GLSL_CODE);
-const fragOrbit = toWebGLFrag(mod.ORBIT_GLSL_DECLARATIONS, mod.ORBIT_GLSL_CODE);
+const fragParallax = toWebGLLutFrag(mod.WATERCOLOR_LUT_GLSL_DECLARATIONS, mod.WATERCOLOR_LUT_GLSL_CODE);
+const fragOrbit = toWebGLLutFrag(mod.ORBIT_LUT_GLSL_DECLARATIONS, mod.ORBIT_LUT_GLSL_CODE);
 
 const lines = fs.readFileSync(htmlPath, 'utf8').split('\n');
 let hitParallax = false;
@@ -55,5 +57,5 @@ if (!hitPlumes) throw new Error('const ORBIT_PLUMES line not found in ' + htmlPa
 
 fs.writeFileSync(htmlPath, lines.join('\n'), 'utf8');
 console.log(
-  `Synced v4 Turbo Parallax (${fragParallax.length} chars) + Orbit 3D (${fragOrbit.length} chars, ${mod.ORBIT_PLUMES.length} plumes) into ${path.relative(root, htmlPath)}`
+  `Synced v5 Hardware LUT Parallax (${fragParallax.length} chars) + Orbit 3D (${fragOrbit.length} chars, ${mod.ORBIT_PLUMES.length} plumes) into ${path.relative(root, htmlPath)}`
 );

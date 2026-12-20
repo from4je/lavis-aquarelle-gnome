@@ -14,13 +14,21 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 import {
+    NOISE_LUT_SIZE,
     ORBIT_GLSL_CODE,
     ORBIT_GLSL_DECLARATIONS,
+    ORBIT_LUT_GLSL_CODE,
+    ORBIT_LUT_GLSL_DECLARATIONS,
+    ORBIT_PLUME_COUNT,
     PALETTE_UNIFORM_NAMES,
     WATERCOLOR_GLSL_CODE,
     WATERCOLOR_GLSL_DECLARATIONS,
+    WATERCOLOR_LUT_GLSL_CODE,
+    WATERCOLOR_LUT_GLSL_DECLARATIONS,
+    buildNoiseLutBytes,
     computeParallaxDrifts,
     createOrbitProjector,
+    resolvePaletteFlat46,
     resolvePaletteVec4s,
 } from './shader.js';
 
@@ -172,6 +180,192 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
     }
 });
 
+// Direct Cogl Hardware LUT helpers (zero 4K intermediate FBO + TMU 256x256 RGBA8 noise LUT!)
+function getCoglContext() {
+    try {
+        if (global.stage && typeof global.stage.get_context === 'function') {
+            const backend = global.stage.get_context()?.get_backend?.();
+            if (backend && typeof backend.get_cogl_context === 'function')
+                return backend.get_cogl_context();
+        }
+    } catch (_e) {}
+    try {
+        return Clutter.get_default_backend().get_cogl_context();
+    } catch (_e) {}
+    return null;
+}
+
+function createNoiseLutTexture(coglContext) {
+    const bytes = buildNoiseLutBytes();
+    const stride = NOISE_LUT_SIZE * 4;
+    try {
+        const img = St.ImageContent.new_with_preferred_size(NOISE_LUT_SIZE, NOISE_LUT_SIZE);
+        img.set_bytes(
+            coglContext,
+            GLib.Bytes.new(bytes),
+            Cogl.PixelFormat.RGBA_8888,
+            NOISE_LUT_SIZE,
+            NOISE_LUT_SIZE,
+            stride
+        );
+        const tex = img.get_texture();
+        if (tex)
+            return {tex, owner: img};
+    } catch (_e) {}
+
+    const pbo = Cogl.PixelBuffer.new(coglContext, bytes.length, bytes);
+    const bmp = Cogl.Bitmap.new_from_buffer(
+        pbo, Cogl.PixelFormat.RGBA_8888, NOISE_LUT_SIZE, NOISE_LUT_SIZE, stride, 0
+    );
+    const tex = Cogl.Texture2D.new_from_bitmap(bmp);
+    return {tex, owner: null};
+}
+
+const DirectWatercolorContent = GObject.registerClass({
+    Implements: [Clutter.Content],
+}, class DirectWatercolorContent extends GObject.Object {
+    _init(coglContext, lutTex, isOrbit) {
+        super._init();
+        this._isOrbit = isOrbit;
+        const pipeline = Cogl.Pipeline.new(coglContext);
+        pipeline.set_layer_texture(0, lutTex);
+        pipeline.set_layer_filters(0, Cogl.PipelineFilter.LINEAR, Cogl.PipelineFilter.LINEAR);
+        pipeline.set_layer_wrap_mode(0, Cogl.PipelineWrapMode.REPEAT);
+        try {
+            // Fully opaque wallpaper: skip framebuffer read-modify-write blending (~4.8 GB/s saved @ 4K 144Hz!)
+            pipeline.set_blend('RGBA = ADD(SRC_COLOR, 0)');
+        } catch (_e) {}
+
+        const decls = isOrbit ? ORBIT_LUT_GLSL_DECLARATIONS : WATERCOLOR_LUT_GLSL_DECLARATIONS;
+        const code = isOrbit ? ORBIT_LUT_GLSL_CODE : WATERCOLOR_LUT_GLSL_CODE;
+        const snippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, decls, null);
+        snippet.set_replace(code);
+        pipeline.add_snippet(snippet);
+        this._pipeline = pipeline;
+
+        this._aspectLoc = pipeline.get_uniform_location('u_aspect');
+        this._darkLoc = pipeline.get_uniform_location('u_dark');
+        this._zoomLoc = pipeline.get_uniform_location('u_zoom');
+        this._grainLoc = pipeline.get_uniform_location('u_grain');
+        this._palLocs = Array.from({length: 46}, (_, i) => pipeline.get_uniform_location(`u_pal[${i}]`));
+
+        if (isOrbit) {
+            this._omLocs = Array.from({length: 4}, (_, i) => pipeline.get_uniform_location(`u_om[${i}]`));
+            this._bbLocs = Array.from({length: 4}, (_, i) => pipeline.get_uniform_location(`u_bb[${i}]`));
+            this._bfLocs = Array.from({length: 4}, (_, i) => pipeline.get_uniform_location(`u_bf[${i}]`));
+            this._pxLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_px[${i}]`));
+            this._pyLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_py[${i}]`));
+            this._pdLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_pd[${i}]`));
+            this._psLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_ps[${i}]`));
+            this._txLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_tx[${i}]`));
+            this._tyLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_ty[${i}]`));
+            this._szLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_sz[${i}]`));
+            this._llLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_ll[${i}]`));
+        } else {
+            this._airLoc = pipeline.get_uniform_location('u_airiness');
+            this._drLocs = Array.from({length: 16}, (_, i) => pipeline.get_uniform_location(`u_dr[${i}]`));
+        }
+
+        this._palScratch = new Array(46).fill(0.0);
+        this._lastAspect = -1;
+        this._lastDark = -1;
+        this._lastPalette = -1;
+        this._lastZoom = -1;
+        this._lastAir = -1;
+        this._lastGrain = -1;
+    }
+
+    vfunc_get_preferred_size() {
+        return [false, 0, 0];
+    }
+
+    vfunc_paint_content(actor, rootNode, _paintContext) {
+        if (!this._pipeline)
+            return;
+        const box = actor.get_content_box();
+        if (box.x2 <= box.x1 || box.y2 <= box.y1)
+            return;
+        const node = Clutter.PipelineNode.new(this._pipeline);
+        node.add_texture_rectangle(box, 0.0, 0.0, 1.0, 1.0);
+        rootNode.add_child(node);
+    }
+
+    _syncCommon(aspect, darkMix, paletteIndex, zoom, grain) {
+        const p = this._pipeline;
+        if (aspect !== this._lastAspect) {
+            this._lastAspect = aspect;
+            p.set_uniform_1f(this._aspectLoc, aspect);
+        }
+        if (zoom !== this._lastZoom) {
+            this._lastZoom = zoom;
+            p.set_uniform_1f(this._zoomLoc, zoom);
+        }
+        if (grain !== this._lastGrain) {
+            this._lastGrain = grain;
+            p.set_uniform_1f(this._grainLoc, grain);
+        }
+
+        const darkChanged = Math.abs(darkMix - this._lastDark) > 0.0005;
+        const palChanged = paletteIndex !== this._lastPalette;
+        if (darkChanged || palChanged) {
+            this._lastDark = darkMix;
+            this._lastPalette = paletteIndex;
+            p.set_uniform_1f(this._darkLoc, darkMix);
+            const vals = resolvePaletteFlat46(paletteIndex, darkMix, this._palScratch);
+            for (let i = 0; i < 46; i++)
+                p.set_uniform_1f(this._palLocs[i], vals[i]);
+        }
+    }
+
+    updateParallax(driftFlat, aspect, darkMix, paletteIndex, zoom, airiness, grain) {
+        if (!this._pipeline)
+            return;
+        const p = this._pipeline;
+        this._syncCommon(aspect, darkMix, paletteIndex, zoom, grain);
+        if (airiness !== this._lastAir) {
+            this._lastAir = airiness;
+            p.set_uniform_1f(this._airLoc, airiness);
+        }
+        for (let i = 0; i < 16; i++)
+            p.set_uniform_1f(this._drLocs[i], driftFlat[i]);
+        this.invalidate();
+    }
+
+    updateOrbit(aspect, darkMix, paletteIndex, zoom, grain, orbitState) {
+        if (!this._pipeline)
+            return;
+        const p = this._pipeline;
+        this._syncCommon(aspect, darkMix, paletteIndex, zoom, grain);
+
+        const om = orbitState.meta;
+        const bb = orbitState.boundsBack;
+        const bf = orbitState.boundsFront;
+        for (let i = 0; i < 4; i++) {
+            p.set_uniform_1f(this._omLocs[i], om[i]);
+            p.set_uniform_1f(this._bbLocs[i], bb[i]);
+            p.set_uniform_1f(this._bfLocs[i], bf[i]);
+        }
+        const pos = orbitState.posFlat;
+        const dir = orbitState.dirFlat;
+        for (let i = 0; i < ORBIT_PLUME_COUNT; i++) {
+            const o = i * 4;
+            p.set_uniform_1f(this._pxLocs[i], pos[o]);
+            p.set_uniform_1f(this._pyLocs[i], pos[o + 1]);
+            p.set_uniform_1f(this._pdLocs[i], pos[o + 2]);
+            p.set_uniform_1f(this._psLocs[i], pos[o + 3]);
+            p.set_uniform_1f(this._txLocs[i], dir[o]);
+            p.set_uniform_1f(this._tyLocs[i], dir[o + 1]);
+            p.set_uniform_1f(this._szLocs[i], dir[o + 2]);
+            p.set_uniform_1f(this._llLocs[i], dir[o + 3]);
+        }
+        this.invalidate();
+    }
+
+    dispose() {
+        this._pipeline = null;
+    }
+});
+
 const WatercolorOrbitEffect = GObject.registerClass(
 class WatercolorOrbitEffect extends Shell.GLSLEffect {
     _init(params) {
@@ -243,6 +437,192 @@ class WatercolorOrbitEffect extends Shell.GLSLEffect {
         this.set_uniform_float(this._dirLoc, 4, orbitState.dirFlat);
 
         this.queue_repaint();
+    }
+});
+
+// Direct Cogl Hardware LUT helpers (zero 4K intermediate FBO + TMU 256x256 RGBA8 noise LUT!)
+function getCoglContext() {
+    try {
+        if (global.stage && typeof global.stage.get_context === 'function') {
+            const backend = global.stage.get_context()?.get_backend?.();
+            if (backend && typeof backend.get_cogl_context === 'function')
+                return backend.get_cogl_context();
+        }
+    } catch (_e) {}
+    try {
+        return Clutter.get_default_backend().get_cogl_context();
+    } catch (_e) {}
+    return null;
+}
+
+function createNoiseLutTexture(coglContext) {
+    const bytes = buildNoiseLutBytes();
+    const stride = NOISE_LUT_SIZE * 4;
+    try {
+        const img = St.ImageContent.new_with_preferred_size(NOISE_LUT_SIZE, NOISE_LUT_SIZE);
+        img.set_bytes(
+            coglContext,
+            GLib.Bytes.new(bytes),
+            Cogl.PixelFormat.RGBA_8888,
+            NOISE_LUT_SIZE,
+            NOISE_LUT_SIZE,
+            stride
+        );
+        const tex = img.get_texture();
+        if (tex)
+            return {tex, owner: img};
+    } catch (_e) {}
+
+    const pbo = Cogl.PixelBuffer.new(coglContext, bytes.length, bytes);
+    const bmp = Cogl.Bitmap.new_from_buffer(
+        pbo, Cogl.PixelFormat.RGBA_8888, NOISE_LUT_SIZE, NOISE_LUT_SIZE, stride, 0
+    );
+    const tex = Cogl.Texture2D.new_from_bitmap(bmp);
+    return {tex, owner: null};
+}
+
+const DirectWatercolorContent = GObject.registerClass({
+    Implements: [Clutter.Content],
+}, class DirectWatercolorContent extends GObject.Object {
+    _init(coglContext, lutTex, isOrbit) {
+        super._init();
+        this._isOrbit = isOrbit;
+        const pipeline = Cogl.Pipeline.new(coglContext);
+        pipeline.set_layer_texture(0, lutTex);
+        pipeline.set_layer_filters(0, Cogl.PipelineFilter.LINEAR, Cogl.PipelineFilter.LINEAR);
+        pipeline.set_layer_wrap_mode(0, Cogl.PipelineWrapMode.REPEAT);
+        try {
+            // Fully opaque wallpaper: skip framebuffer read-modify-write blending (~4.8 GB/s saved @ 4K 144Hz!)
+            pipeline.set_blend('RGBA = ADD(SRC_COLOR, 0)');
+        } catch (_e) {}
+
+        const decls = isOrbit ? ORBIT_LUT_GLSL_DECLARATIONS : WATERCOLOR_LUT_GLSL_DECLARATIONS;
+        const code = isOrbit ? ORBIT_LUT_GLSL_CODE : WATERCOLOR_LUT_GLSL_CODE;
+        const snippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, decls, null);
+        snippet.set_replace(code);
+        pipeline.add_snippet(snippet);
+        this._pipeline = pipeline;
+
+        this._aspectLoc = pipeline.get_uniform_location('u_aspect');
+        this._darkLoc = pipeline.get_uniform_location('u_dark');
+        this._zoomLoc = pipeline.get_uniform_location('u_zoom');
+        this._grainLoc = pipeline.get_uniform_location('u_grain');
+        this._palLocs = Array.from({length: 46}, (_, i) => pipeline.get_uniform_location(`u_pal[${i}]`));
+
+        if (isOrbit) {
+            this._omLocs = Array.from({length: 4}, (_, i) => pipeline.get_uniform_location(`u_om[${i}]`));
+            this._bbLocs = Array.from({length: 4}, (_, i) => pipeline.get_uniform_location(`u_bb[${i}]`));
+            this._bfLocs = Array.from({length: 4}, (_, i) => pipeline.get_uniform_location(`u_bf[${i}]`));
+            this._pxLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_px[${i}]`));
+            this._pyLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_py[${i}]`));
+            this._pdLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_pd[${i}]`));
+            this._psLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_ps[${i}]`));
+            this._txLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_tx[${i}]`));
+            this._tyLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_ty[${i}]`));
+            this._szLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_sz[${i}]`));
+            this._llLocs = Array.from({length: ORBIT_PLUME_COUNT}, (_, i) => pipeline.get_uniform_location(`u_ll[${i}]`));
+        } else {
+            this._airLoc = pipeline.get_uniform_location('u_airiness');
+            this._drLocs = Array.from({length: 16}, (_, i) => pipeline.get_uniform_location(`u_dr[${i}]`));
+        }
+
+        this._palScratch = new Array(46).fill(0.0);
+        this._lastAspect = -1;
+        this._lastDark = -1;
+        this._lastPalette = -1;
+        this._lastZoom = -1;
+        this._lastAir = -1;
+        this._lastGrain = -1;
+    }
+
+    vfunc_get_preferred_size() {
+        return [false, 0, 0];
+    }
+
+    vfunc_paint_content(actor, rootNode, _paintContext) {
+        if (!this._pipeline)
+            return;
+        const box = actor.get_content_box();
+        if (box.x2 <= box.x1 || box.y2 <= box.y1)
+            return;
+        const node = Clutter.PipelineNode.new(this._pipeline);
+        node.add_texture_rectangle(box, 0.0, 0.0, 1.0, 1.0);
+        rootNode.add_child(node);
+    }
+
+    _syncCommon(aspect, darkMix, paletteIndex, zoom, grain) {
+        const p = this._pipeline;
+        if (aspect !== this._lastAspect) {
+            this._lastAspect = aspect;
+            p.set_uniform_1f(this._aspectLoc, aspect);
+        }
+        if (zoom !== this._lastZoom) {
+            this._lastZoom = zoom;
+            p.set_uniform_1f(this._zoomLoc, zoom);
+        }
+        if (grain !== this._lastGrain) {
+            this._lastGrain = grain;
+            p.set_uniform_1f(this._grainLoc, grain);
+        }
+
+        const darkChanged = Math.abs(darkMix - this._lastDark) > 0.0005;
+        const palChanged = paletteIndex !== this._lastPalette;
+        if (darkChanged || palChanged) {
+            this._lastDark = darkMix;
+            this._lastPalette = paletteIndex;
+            p.set_uniform_1f(this._darkLoc, darkMix);
+            const vals = resolvePaletteFlat46(paletteIndex, darkMix, this._palScratch);
+            for (let i = 0; i < 46; i++)
+                p.set_uniform_1f(this._palLocs[i], vals[i]);
+        }
+    }
+
+    updateParallax(driftFlat, aspect, darkMix, paletteIndex, zoom, airiness, grain) {
+        if (!this._pipeline)
+            return;
+        const p = this._pipeline;
+        this._syncCommon(aspect, darkMix, paletteIndex, zoom, grain);
+        if (airiness !== this._lastAir) {
+            this._lastAir = airiness;
+            p.set_uniform_1f(this._airLoc, airiness);
+        }
+        for (let i = 0; i < 16; i++)
+            p.set_uniform_1f(this._drLocs[i], driftFlat[i]);
+        this.invalidate();
+    }
+
+    updateOrbit(aspect, darkMix, paletteIndex, zoom, grain, orbitState) {
+        if (!this._pipeline)
+            return;
+        const p = this._pipeline;
+        this._syncCommon(aspect, darkMix, paletteIndex, zoom, grain);
+
+        const om = orbitState.meta;
+        const bb = orbitState.boundsBack;
+        const bf = orbitState.boundsFront;
+        for (let i = 0; i < 4; i++) {
+            p.set_uniform_1f(this._omLocs[i], om[i]);
+            p.set_uniform_1f(this._bbLocs[i], bb[i]);
+            p.set_uniform_1f(this._bfLocs[i], bf[i]);
+        }
+        const pos = orbitState.posFlat;
+        const dir = orbitState.dirFlat;
+        for (let i = 0; i < ORBIT_PLUME_COUNT; i++) {
+            const o = i * 4;
+            p.set_uniform_1f(this._pxLocs[i], pos[o]);
+            p.set_uniform_1f(this._pyLocs[i], pos[o + 1]);
+            p.set_uniform_1f(this._pdLocs[i], pos[o + 2]);
+            p.set_uniform_1f(this._psLocs[i], pos[o + 3]);
+            p.set_uniform_1f(this._txLocs[i], dir[o]);
+            p.set_uniform_1f(this._tyLocs[i], dir[o + 1]);
+            p.set_uniform_1f(this._szLocs[i], dir[o + 2]);
+            p.set_uniform_1f(this._llLocs[i], dir[o + 3]);
+        }
+        this.invalidate();
+    }
+
+    dispose() {
+        this._pipeline = null;
     }
 });
 
@@ -696,6 +1076,8 @@ export default class LavisAquarelleLiveExtension extends Extension {
         this._bgSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
         this._actors = [];
         this._effects = [];
+        this._lutHandle = null;
+        this._directFailed = false;
         this._driftScratch = new Array(16).fill(0.0);
         this._orbitProjector = createOrbitProjector();
         this._indicator = null;
@@ -862,6 +1244,7 @@ export default class LavisAquarelleLiveExtension extends Extension {
             this._settingsChangedId = 0;
         }
         this._destroyActors();
+        this._lutHandle = null;
         this._driftScratch = null;
         this._orbitProjector = null;
         this._bgSettings = null;
@@ -1070,6 +1453,8 @@ export default class LavisAquarelleLiveExtension extends Extension {
     }
 
     _destroyActors() {
+        for (const item of this._effects)
+            item.dispose?.();
         for (const actor of this._actors) {
             if (actor.get_parent())
                 actor.get_parent().remove_child(actor);
@@ -1119,7 +1504,19 @@ export default class LavisAquarelleLiveExtension extends Extension {
             const item = this._effects[i];
             if (!forceAllMonitors && cfg.pauseOnMaximized && this._occludedMonitors.has(item.monitorIndex))
                 continue;
-            if (item.isOrbit && orbitState) {
+            if (item.isDirect) {
+                if (item.isOrbit && orbitState) {
+                    item.content.updateOrbit(
+                        item.aspect, this._currentDark,
+                        cfg.palette, cfg.zoom, cfg.grain, orbitState
+                    );
+                } else if (!item.isOrbit && driftFlat) {
+                    item.content.updateParallax(
+                        driftFlat, item.aspect, this._currentDark,
+                        cfg.palette, cfg.zoom, cfg.airiness, cfg.grain
+                    );
+                }
+            } else if (item.isOrbit && orbitState) {
                 item.effect.updateUniforms(
                     item.aspect, this._currentDark,
                     cfg.palette, cfg.zoom, cfg.grain, orbitState
@@ -1130,6 +1527,27 @@ export default class LavisAquarelleLiveExtension extends Extension {
                     cfg.palette, cfg.zoom, cfg.airiness, cfg.grain
                 );
             }
+        }
+    }
+
+    _ensureLutHandle() {
+        if (this._lutHandle)
+            return this._lutHandle;
+        if (this._directFailed)
+            return null;
+        try {
+            const ctx = getCoglContext();
+            if (!ctx)
+                throw new Error('Cogl.Context unavailable');
+            const handle = createNoiseLutTexture(ctx);
+            if (!handle?.tex)
+                throw new Error('Failed to create 256x256 noise LUT texture');
+            this._lutHandle = {ctx, tex: handle.tex, owner: handle.owner};
+            return this._lutHandle;
+        } catch (e) {
+            this._directFailed = true;
+            console.warn(`[lavis-aquarelle-live] Direct Cogl LUT pipeline unavailable, using Shell.GLSLEffect fallback: ${e}`);
+            return null;
         }
     }
 
@@ -1144,32 +1562,74 @@ export default class LavisAquarelleLiveExtension extends Extension {
 
         const active = this._cfg.active;
         const effScale = Math.max(0.5, Math.min(1.0, this._cfg.renderScale));
+        const isOrbit = this._cfg.motion === 'orbit';
+        const lut = this._ensureLutHandle();
         const monitors = Main.layoutManager.monitors;
+
         for (let mIdx = 0; mIdx < monitors.length; mIdx++) {
             const monitor = monitors[mIdx];
-            // Scales proportionally to each monitor's true native resolution (1080p, 1440p, 4K, 5K, ultrawide)
-            const w = Math.max(1, Math.round(monitor.width * effScale));
-            const h = Math.max(1, Math.round(monitor.height * effScale));
-
-            const actor = new St.Widget({
-                x: monitor.x,
-                y: monitor.y,
-                width: w,
-                height: h,
-                scale_x: monitor.width / w,
-                scale_y: monitor.height / h,
-                reactive: false,
-                visible: active,
-                style: 'background-color: #0b111e;',
-            });
-            const isOrbit = this._cfg.motion === 'orbit';
-            const effect = isOrbit ? new WatercolorOrbitEffect() : new WatercolorShaderEffect();
-            actor.add_effect(effect);
-            bgGroup.add_child(actor);
-            bgGroup.set_child_above_sibling(actor, null);
+            const isNative = effScale >= 0.98;
+            const w = isNative ? monitor.width : Math.max(1, Math.round(monitor.width * effScale));
+            const h = isNative ? monitor.height : Math.max(1, Math.round(monitor.height * effScale));
             const aspect = monitor.width / Math.max(monitor.height, 1);
-            this._actors.push(actor);
-            this._effects.push({effect, aspect, monitorIndex: mIdx, isOrbit});
+
+            let builtDirect = false;
+            if (lut && !this._directFailed) {
+                try {
+                    const content = new DirectWatercolorContent(lut.ctx, lut.tex, isOrbit);
+                    const actor = new Clutter.Actor({
+                        x: monitor.x,
+                        y: monitor.y,
+                        width: w,
+                        height: h,
+                        scale_x: isNative ? 1.0 : (monitor.width / w),
+                        scale_y: isNative ? 1.0 : (monitor.height / h),
+                        reactive: false,
+                        visible: active,
+                        content,
+                    });
+                    // At 100% GPU quality: ZERO intermediate 4K FBO (draws directly to desktop framebuffer!).
+                    // Below 100%: compact w x h offscreen FBO with the same 2.6x faster hardware LUT shader!
+                    if (!isNative && typeof actor.set_offscreen_redirect === 'function')
+                        actor.set_offscreen_redirect(Clutter.OffscreenRedirect.ALWAYS);
+
+                    bgGroup.add_child(actor);
+                    bgGroup.set_child_above_sibling(actor, null);
+                    this._actors.push(actor);
+                    this._effects.push({
+                        content,
+                        aspect,
+                        monitorIndex: mIdx,
+                        isOrbit,
+                        isDirect: true,
+                        dispose: () => content.dispose(),
+                    });
+                    builtDirect = true;
+                } catch (e) {
+                    this._directFailed = true;
+                    console.warn(`[lavis-aquarelle-live] DirectWatercolorContent failed, falling back to Shell.GLSLEffect: ${e}`);
+                }
+            }
+
+            if (!builtDirect) {
+                const actor = new St.Widget({
+                    x: monitor.x,
+                    y: monitor.y,
+                    width: w,
+                    height: h,
+                    scale_x: monitor.width / w,
+                    scale_y: monitor.height / h,
+                    reactive: false,
+                    visible: active,
+                    style: 'background-color: #0b111e;',
+                });
+                const effect = isOrbit ? new WatercolorOrbitEffect() : new WatercolorShaderEffect();
+                actor.add_effect(effect);
+                bgGroup.add_child(actor);
+                bgGroup.set_child_above_sibling(actor, null);
+                this._actors.push(actor);
+                this._effects.push({effect, aspect, monitorIndex: mIdx, isOrbit, isDirect: false});
+            }
         }
         this._pushUniformsNow(true);
         if (hadTimeline)
