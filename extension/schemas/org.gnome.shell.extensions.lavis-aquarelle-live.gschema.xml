@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.lavis-aquarelle-live" path="/org/gnome/shell/extensions/lavis-aquarelle-live/">
+    <key name="active" type="b">
+      <default>true</default>
+      <summary>Live animated wallpaper enabled</summary>
+      <description>Enable or hide the live GLSL watercolor shader to reveal the static GNOME wallpaper underneath.</description>
+    </key>
+    <key name="paused" type="b">
+      <default>false</default>
+      <summary>Animation paused</summary>
+      <description>Freeze the live watercolor canvas on the current frame (0% GPU usage).</description>
+    </key>
+    <key name="pause-on-maximized" type="b">
+      <default>true</default>
+      <summary>Smart pause when desktop is covered</summary>
+      <description>Automatically pause GPU rendering (0% GPU) whenever maximized or fullscreen windows cover all monitors.</description>
+    </key>
+    <key name="palette" type="i">
+      <default>0</default>
+      <range min="0" max="8"/>
+      <summary>Palette collection</summary>
+      <description>0=Aquarelle, 1=Sumi-e, 2=Botanique, 3=Cyanotype, 4=Crépuscule, 5=Sakura, 6=Boréal, 7=Carnet, 8=Alphabet</description>
+    </key>
+    <key name="mode" type="s">
+      <default>'auto'</default>
+      <choices>
+        <choice value="auto"/>
+        <choice value="dark"/>
+        <choice value="light"/>
+        <choice value="solar"/>
+      </choices>
+      <summary>Day / Night mode</summary>
+      <description>auto follows GNOME color-scheme, dark forces Night, light forces Day, solar smoothly follows the 24h clock.</description>
+    </key>
+    <key name="speed" type="d">
+      <default>1.2</default>
+      <range min="0.2" max="4.0"/>
+      <summary>Parallax animation speed</summary>
+      <description>Speed multiplier for the 4-direction watercolor parallax motion.</description>
+    </key>
+    <key name="zoom" type="d">
+      <default>1.0</default>
+      <range min="0.6" max="1.8"/>
+      <summary>Watercolor wash zoom</summary>
+      <description>Scale of watercolor clouds (0.6 = zoomed out, 1.0 = balanced, 1.8 = closer).</description>
+    </key>
+    <key name="airiness" type="d">
+      <default>0.5</default>
+      <range min="0.0" max="1.0"/>
+      <summary>Bare cotton paper airiness</summary>
+      <description>Proportion of bare unpainted cotton paper visible (0.0 = lush/dense, 0.5 = balanced, 1.0 = ultra-airy).</description>
+    </key>
+    <key name="fps" type="i">
+      <default>30</default>
+      <range min="10" max="60"/>
+      <summary>Frames per second</summary>
+      <description>GPU shader refresh rate in frames per second (30 fps recommended).</description>
+    </key>
+    <key name="sync-static" type="b">
+      <default>true</default>
+      <summary>Sync GNOME static wallpaper</summary>
+      <description>Automatically update GNOME static Light/Dark wallpapers when switching palettes.</description>
+    </key>
+    <key name="show-indicator" type="b">
+      <default>true</default>
+      <summary>Top-bar quick menu icon</summary>
+      <description>Show the Lavis Aquarelle setup indicator in the GNOME top bar.</description>
+    </key>
+  </schema>
+</schemalist>

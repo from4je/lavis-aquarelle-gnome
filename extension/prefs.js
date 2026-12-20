@@ -1,0 +1,187 @@
+import Adw from 'gi://Adw';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk';
+
+import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+
+const IS_FR = GLib.get_language_names().some(l => l.toLowerCase().startsWith('fr'));
+const T = (en, fr) => (IS_FR ? fr : en);
+
+const PALETTES = [
+    T('Lavis Aquarelle (Bluish Night / Warm Day)', 'Lavis Aquarelle (Nuit bleutée / Jour chaleureux)'),
+    T('Lavis Sumi-e (Ink & Kintsugi Gold)', 'Lavis Sumi-e (Encre & Or Kintsugi)'),
+    T('Lavis Botanique (Forest & Sage)', 'Lavis Botanique (Forêt & Sauge)'),
+    T('Lavis Cyanotype (Abyss & Prussian Blue)', 'Lavis Cyanotype (Abysses & Cyanotype)'),
+    T('Lavis Crépuscule (Plum, Lavender & Honey)', 'Lavis Crépuscule (Prune, Lavande & Miel)'),
+    T('Lavis Sakura (Cherry Blossom & Matcha)', 'Lavis Sakura (Cerisier & Matcha)'),
+    T('Lavis Boréal (Aurora & Glacier)', 'Lavis Boréal (Aurore & Glacier)'),
+    T('Lavis Carnet (Sepia & Espresso — zero blue light)', 'Lavis Carnet (Sépia & Café — zéro lumière bleue)'),
+    T('Lavis Alphabet (Cobalt, Vermilion, Ochre & Viridian)', 'Lavis Alphabet (Cobalt, Vermillon, Ocre & Viridien)'),
+];
+
+const MODES = [
+    {id: 'auto',  label: T('Automatic (follow GNOME theme)', 'Automatique (suit le thème GNOME)')},
+    {id: 'solar', label: T('24h Solar Cycle (continuous transition)', 'Cycle Solaire 24h (transition continue)')},
+    {id: 'dark',  label: T('Night', 'Nuit')},
+    {id: 'light', label: T('Day', 'Jour')},
+];
+
+export default class LavisAquarellePrefs extends ExtensionPreferences {
+    fillPreferencesWindow(window) {
+        const settings = this.getSettings();
+
+        const page = new Adw.PreferencesPage({
+            title: 'Lavis Aquarelle',
+            icon_name: 'preferences-desktop-wallpaper-symbolic',
+        });
+        window.add(page);
+
+        // --- Appearance & Palette ---
+        const groupAppearance = new Adw.PreferencesGroup({
+            title: T('Appearance & Palette', 'Ambiance & Palette'),
+            description: T(
+                'Real-time GPU GLSL watercolor shader with 4-direction parallax over stationary cotton paper.',
+                'Shader GLSL temps réel en parallaxe 4 directions sur papier coton fixe.'
+            ),
+        });
+        page.add(groupAppearance);
+
+        const activeRow = new Adw.SwitchRow({
+            title: T('Live wallpaper enabled (GLSL)', 'Fond animé actif (GLSL)'),
+            subtitle: T(
+                'Turn off to display the airy static 1080p wallpaper underneath (0% GPU)',
+                'Désactiver pour afficher le fond statique 1080p dessous (0 % GPU)'
+            ),
+        });
+        settings.bind('active', activeRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        groupAppearance.add(activeRow);
+
+        const paletteRow = new Adw.ComboRow({
+            title: T('Palette', 'Palette'),
+            model: Gtk.StringList.new(PALETTES),
+            selected: settings.get_int('palette'),
+        });
+        paletteRow.connect('notify::selected', () => {
+            if (settings.get_int('palette') !== paletteRow.selected)
+                settings.set_int('palette', paletteRow.selected);
+        });
+        settings.connect('changed::palette', () => {
+            paletteRow.selected = settings.get_int('palette');
+        });
+        groupAppearance.add(paletteRow);
+
+        const currentMode = settings.get_string('mode');
+        const modeIdx = Math.max(0, MODES.findIndex(m => m.id === currentMode));
+        const modeRow = new Adw.ComboRow({
+            title: T('Day / Night mode', 'Mode Jour / Nuit'),
+            model: Gtk.StringList.new(MODES.map(m => m.label)),
+            selected: modeIdx,
+        });
+        modeRow.connect('notify::selected', () => {
+            const chosen = MODES[modeRow.selected];
+            if (chosen && settings.get_string('mode') !== chosen.id)
+                settings.set_string('mode', chosen.id);
+        });
+        settings.connect('changed::mode', () => {
+            const idx = Math.max(0, MODES.findIndex(m => m.id === settings.get_string('mode')));
+            modeRow.selected = idx;
+        });
+        groupAppearance.add(modeRow);
+
+        // --- Composition & Motion ---
+        const groupMotion = new Adw.PreferencesGroup({
+            title: T('Composition & Animation', 'Composition & Animation'),
+        });
+        page.add(groupMotion);
+
+        const speedRow = new Adw.SpinRow({
+            title: T('Parallax speed', 'Vitesse du parallaxe'),
+            subtitle: T('1.2 = calm desktop drift, 2.0 = lively', '1.2 = calme bureau, 2.0 = dynamique'),
+            digits: 1,
+            adjustment: new Gtk.Adjustment({
+                lower: 0.2, upper: 4.0, step_increment: 0.1, page_increment: 0.5,
+                value: settings.get_double('speed'),
+            }),
+        });
+        settings.bind('speed', speedRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        groupMotion.add(speedRow);
+
+        const zoomRow = new Adw.SpinRow({
+            title: T('Wash zoom', 'Zoom des lavis'),
+            subtitle: T(
+                '0.6 = zoomed out, 1.0 = balanced, 1.8 = closer',
+                '0.6 = très dézoomé, 1.0 = équilibré, 1.8 = rapproché'
+            ),
+            digits: 2,
+            adjustment: new Gtk.Adjustment({
+                lower: 0.6, upper: 1.8, step_increment: 0.05, page_increment: 0.15,
+                value: settings.get_double('zoom'),
+            }),
+        });
+        settings.bind('zoom', zoomRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        groupMotion.add(zoomRow);
+
+        const airRow = new Adw.SpinRow({
+            title: T('Paper airiness', 'Aération du papier'),
+            subtitle: T(
+                '0.0 = dense washes, 0.5 = balanced (~50% bare paper), 1.0 = ultra-airy',
+                '0.0 = dense, 0.5 = équilibré (~50 % papier nu), 1.0 = très aéré'
+            ),
+            digits: 2,
+            adjustment: new Gtk.Adjustment({
+                lower: 0.0, upper: 1.0, step_increment: 0.05, page_increment: 0.15,
+                value: settings.get_double('airiness'),
+            }),
+        });
+        settings.bind('airiness', airRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        groupMotion.add(airRow);
+
+        const fpsRow = new Adw.SpinRow({
+            title: T('Frame rate (FPS)', 'Images par seconde (FPS)'),
+            subtitle: T('30 fps recommended for low GPU usage', '30 ips recommandé (très économe sur GPU)'),
+            adjustment: new Gtk.Adjustment({
+                lower: 15, upper: 60, step_increment: 5, page_increment: 10,
+                value: settings.get_int('fps'),
+            }),
+        });
+        settings.bind('fps', fpsRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        groupMotion.add(fpsRow);
+
+        // --- Desktop & Power ---
+        const groupDesktop = new Adw.PreferencesGroup({
+            title: T('Desktop & Battery', 'Bureau & Batterie'),
+        });
+        page.add(groupDesktop);
+
+        const autoPauseRow = new Adw.SwitchRow({
+            title: T('Auto-pause when desktop is covered', 'Pause auto si une fenêtre couvre le bureau'),
+            subtitle: T(
+                'Drops GPU usage to 0% whenever maximized or fullscreen windows cover all monitors',
+                'Coupe le rendu GPU (0 %) dès qu’une fenêtre maximisée ou plein écran masque le bureau'
+            ),
+        });
+        settings.bind('pause-on-maximized', autoPauseRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        groupDesktop.add(autoPauseRow);
+
+        const indicatorRow = new Adw.SwitchRow({
+            title: T('Top-bar quick menu', 'Menu rapide dans la barre supérieure'),
+            subtitle: T(
+                'Show the Lavis Aquarelle indicator icon next to system controls',
+                'Affiche l’icône Lavis Aquarelle près de la zone système'
+            ),
+        });
+        settings.bind('show-indicator', indicatorRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        groupDesktop.add(indicatorRow);
+
+        const syncStaticRow = new Adw.SwitchRow({
+            title: T('Sync static GNOME wallpaper', 'Synchroniser le fond d’écran statique'),
+            subtitle: T(
+                'Keep GNOME static Light/Dark 1080p wallpapers matched to the active palette',
+                'Met aussi à jour le PNG 1080p GNOME lors d’un changement de palette'
+            ),
+        });
+        settings.bind('sync-static', syncStaticRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        groupDesktop.add(syncStaticRow);
+    }
+}

@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Lavis Aquarelle — Live GLSL Watercolor Preview</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b111e; font-family: system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .hud {
+    position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 10px 14px; border-radius: 14px;
+    background: rgba(15, 20, 32, 0.74); backdrop-filter: blur(14px);
+    border: 1px solid rgba(255,255,255,0.16); color: #eef3fa; font-size: 13px;
+    transition: opacity 0.25s;
+  }
+  .hud.hidden { opacity: 0; pointer-events: none; }
+  select, button, input[type=range] {
+    background: rgba(255,255,255,0.10); color: #fff; border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 8px; padding: 5px 9px; font-size: 13px; cursor: pointer;
+  }
+  select option { background: #141b2d; color: #fff; }
+  label { display: flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="hud" id="hud">
+  <select id="palette">
+    <option value="0">1. Lavis Aquarelle</option>
+    <option value="1">2. Lavis Sumi-e</option>
+    <option value="2">3. Lavis Botanique</option>
+    <option value="3">4. Lavis Cyanotype</option>
+    <option value="4">5. Lavis Crépuscule</option>
+    <option value="5">6. Lavis Sakura</option>
+    <option value="6">7. Lavis Boréal</option>
+    <option value="7">8. Lavis Carnet</option>
+    <option value="8">9. Lavis Alphabet</option>
+  </select>
+  <select id="mode">
+    <option value="dark">Night</option>
+    <option value="light">Day</option>
+    <option value="solar">Solar 24h</option>
+  </select>
+  <label>Speed <input id="speed" type="range" min="0" max="3.5" step="0.1" value="1.2" /></label>
+  <label>Zoom <input id="zoom" type="range" min="0.6" max="1.8" step="0.05" value="1.0" /></label>
+  <label>Airiness <input id="airiness" type="range" min="0" max="1" step="0.05" value="0.5" /></label>
+  <button id="fs">Fullscreen</button>
+  <button id="hide">Hide (H)</button>
+</div>
+<script>
+const VERT = `
+attribute vec2 a_pos;
+varying vec2 v_uv;
+void main() {
+  v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}`;
+const FRAG = "precision highp float;\nvarying vec2 v_uv;\n\nuniform float u_time;\nuniform float u_aspect;\nuniform float u_dark;\nuniform float u_palette;\nuniform float u_zoom;\nuniform float u_airiness;\n\nfloat hash21(vec2 p) {\n    p = fract(p * vec2(123.34, 456.21));\n    p += dot(p, p + 45.32);\n    return fract(p.x * p.y);\n}\n\nfloat vnoise(vec2 p) {\n    vec2 i = floor(p);\n    vec2 f = fract(p);\n    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);\n    float a = hash21(i);\n    float b = hash21(i + vec2(1.0, 0.0));\n    float c = hash21(i + vec2(0.0, 1.0));\n    float d = hash21(i + vec2(1.0, 1.0));\n    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);\n}\n\nfloat fbm2(vec2 p) {\n    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);\n    p = rot * p;\n    float v = 0.667 * (vnoise(p) * 2.0 - 1.0);\n    p = rot * p * 2.03 + vec2(17.1, 31.7);\n    v += 0.333 * (vnoise(p) * 2.0 - 1.0);\n    return v;\n}\n\nfloat fbm3(vec2 p) {\n    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);\n    p = rot * p;\n    float v = 0.0;\n    float a = 0.571;\n    for (int i = 0; i < 3; i++) {\n        v += a * (vnoise(p) * 2.0 - 1.0);\n        p = rot * p * 2.02 + vec2(11.3, 23.9);\n        a *= 0.5;\n    }\n    return v;\n}\n\n// Fine high-res cold-press Arches cotton rag paper tooth (stationary!)\nfloat paperHeight(vec2 p) {\n    float h = 0.34 * vnoise(p * 68.0)\n            + 0.30 * vnoise(p * 155.0)\n            + 0.22 * vnoise(p * 330.0)\n            + 0.08 * vnoise(vec2(p.x * 115.0, p.y * 440.0))\n            + 0.06 * vnoise(vec2(p.x * 440.0, p.y * 115.0));\n    return h;\n}\n\n// Sculpted zoomed-out watercolor cloud field (exact infinite-parallax counterpart to Antigravity themes):\n//   x = translucent wash body (subtly hollowed center like real wet pooling)\n//   y = crisp capillary drying rim (cerne d'aquarelle / backrun)\n//   z = internal pigment tone variation (0..1)\nvec3 washLayer(\n    vec2 uvA, vec2 vel, float scale, float swayPhase,\n    vec2 seedShift, float gran, float thresh, float density\n) {\n    vec2 perp = normalize(vec2(-vel.y, vel.x));\n    vec2 sway = perp * (0.038 * sin(u_time * 0.20 + swayPhase));\n    vec2 p = (uvA + vel * u_time + sway) * scale + seedShift;\n\n    // Smooth fluid blob-scale double domain warp (non-folding Jacobian -> silky watercolor plumes!)\n    vec2 q = vec2(\n        fbm2(p * 1.42 + vel * u_time * 0.10 + vec2(0.0, 1.4)),\n        fbm2(p * 1.42 - vel * u_time * 0.09 + vec2(5.2, 1.3))\n    );\n    vec2 r = vec2(\n        fbm2(p * 2.50 + 0.75 * q + vec2(1.7, 9.2)),\n        fbm2(p * 2.50 + 0.75 * q + vec2(8.3, 2.8))\n    );\n    vec2 pw = p + 0.42 * q + 0.19 * r;\n\n    // Periodic 3x3 lattice of overlapping sculptural watercolor clouds (sparse -> airy bare paper bays!)\n    vec2 cell = floor(pw);\n    float env = 0.0;\n    for (int dy = -1; dy <= 1; dy++) {\n        for (int dx = -1; dx <= 1; dx++) {\n            vec2 id = cell + vec2(float(dx), float(dy));\n            float h1 = hash21(id + seedShift * 0.37);\n            if (h1 > 1.0 - density) {\n                float h2 = hash21(id * 1.31 + vec2(19.3, 7.1));\n                float h3 = hash21(id * 1.73 + vec2(4.7, 29.5));\n                float h4 = hash21(id * 2.17 + vec2(13.9, 41.2));\n                float h5 = hash21(id * 2.53 + vec2(31.1, 17.7));\n                vec2 center = id + vec2(0.16 + 0.68 * h2, 0.16 + 0.68 * h3);\n                float ang = h4 * 6.283185;\n                float ca = cos(ang);\n                float sa = sin(ang);\n                vec2 d = pw - center;\n                float rx = 0.38 + 0.16 * h5;\n                float ry = 0.27 + 0.14 * fract(h2 + h5);\n                float u = (d.x * ca + d.y * sa) / rx;\n                float v = (-d.x * sa + d.y * ca) / ry;\n                float weight = 0.86 + 0.28 * h3;\n                env += weight * exp(-1.45 * (u * u + v * v));\n            }\n        }\n    }\n\n    float fMain = fbm3(pw * 2.15);\n    float fFine = fbm2(pw * 6.20);\n    float wet = env + 0.44 * fMain + 0.14 * fFine;\n\n    // Soft wet-on-wet watercolor diffusion with subtle wet-pooling hollow interior\n    float outer = smoothstep(thresh - 0.155, thresh + 0.145, wet);\n    float inner = smoothstep(thresh + 0.12, thresh + 0.52, wet);\n    float body = outer * (1.0 - 0.26 * inner) * (0.86 + 0.26 * gran);\n\n    // Selective organic capillary drying rim (sharp cerne on ~45% of edges, feathered mist on ~55%)\n    float ring = exp(-0.5 * pow((wet - (thresh + 0.052)) / 0.050, 2.0));\n    float edgeMask = smoothstep(-0.06, 0.52, fMain * 0.72 + fFine * 0.58 + 0.20 * (gran - 0.5));\n    float edge = ring * edgeMask * (0.78 + 0.36 * gran);\n\n    float tone = smoothstep(-0.45, 0.45, fMain + 0.24 * (gran - 0.5));\n    return vec3(clamp(body, 0.0, 1.10), clamp(edge, 0.0, 1.0), tone);\n}\n\n// Exact Antigravity subtractive multiply glazing on light cotton paper\nvec3 glazeDay(vec3 canvas, vec3 w, vec3 cIn, vec3 cMid, vec3 cEdge, float op) {\n    vec3 rgb = mix(cIn, cMid, w.z);\n    rgb = mix(rgb, cEdge, clamp(w.y * 0.78, 0.0, 0.84));\n    float a = clamp((w.x + w.y * 0.44) * op, 0.0, 0.94);\n    vec3 mixed = canvas * rgb;\n    return mix(canvas, mixed, a);\n}\n\n// Exact Antigravity luminous screen glazing + delicate capillary backrun on dark nocturnal paper\nvec3 glazeNight(vec3 canvas, vec3 w, vec3 cIn, vec3 cMid, vec3 cEdge, float op) {\n    vec3 rgb = mix(cIn, cMid, w.z);\n    rgb = mix(rgb, cEdge, clamp(w.y * 0.76, 0.0, 0.82));\n    float a = clamp((w.x + w.y * 0.24) * op, 0.0, 0.90);\n    // Delicate dark capillary depth on overlapping wash boundaries (never neon!)\n    vec3 base = canvas * mix(vec3(1.0), 0.72 + 0.28 * cEdge, clamp(w.y * op * 0.42, 0.0, 0.30));\n    vec3 mixed = 1.0 - (1.0 - base) * (1.0 - rgb);\n    return mix(base, mixed, a);\n}\n\nvec3 evalDay(float shade, float gradT, vec3 w1, vec3 w2, vec3 w3, vec3 w4) {\n    // 0: Lavis Aquarelle (Jour chaleureux)\n    vec3 paperTop = vec3(0.988, 0.969, 0.937);\n    vec3 paperBot = vec3(0.973, 0.945, 0.898);\n    vec3 i1 = vec3(0.96, 0.77, 0.52); vec3 m1 = vec3(0.93, 0.65, 0.42); vec3 e1 = vec3(0.81, 0.43, 0.24);\n    vec3 i2 = vec3(0.97, 0.84, 0.52); vec3 m2 = vec3(0.93, 0.72, 0.38); vec3 e2 = vec3(0.80, 0.52, 0.19);\n    vec3 i3 = vec3(0.92, 0.60, 0.46); vec3 m3 = vec3(0.85, 0.45, 0.33); vec3 e3 = vec3(0.66, 0.25, 0.18);\n    vec3 i4 = vec3(0.95, 0.68, 0.66); vec3 m4 = vec3(0.88, 0.52, 0.53); vec3 e4 = vec3(0.72, 0.31, 0.36);\n    float o1 = 0.84; float o2 = 0.80; float o3 = 0.72; float o4 = 0.70;\n\n    if (u_palette > 0.5 && u_palette < 1.5) {\n        // 1: Sumi-e\n        paperTop = vec3(0.980, 0.969, 0.945); paperBot = vec3(0.953, 0.933, 0.894);\n        i1 = vec3(0.76, 0.74, 0.71); m1 = vec3(0.64, 0.62, 0.60); e1 = vec3(0.42, 0.40, 0.39);\n        i2 = vec3(0.80, 0.78, 0.74); m2 = vec3(0.68, 0.66, 0.64); e2 = vec3(0.48, 0.46, 0.44);\n        i3 = vec3(0.94, 0.80, 0.46); m3 = vec3(0.87, 0.68, 0.30); e3 = vec3(0.70, 0.48, 0.16);\n        i4 = vec3(0.72, 0.70, 0.68); m4 = vec3(0.58, 0.56, 0.55); e4 = vec3(0.36, 0.35, 0.34);\n        o1 = 0.78; o2 = 0.72; o3 = 0.70; o4 = 0.58;\n    } else if (u_palette >= 1.5 && u_palette < 2.5) {\n        // 2: Botanique\n        paperTop = vec3(0.965, 0.973, 0.945); paperBot = vec3(0.941, 0.949, 0.914);\n        i1 = vec3(0.64, 0.82, 0.72); m1 = vec3(0.48, 0.72, 0.60); e1 = vec3(0.28, 0.52, 0.42);\n        i2 = vec3(0.72, 0.84, 0.70); m2 = vec3(0.58, 0.74, 0.56); e2 = vec3(0.38, 0.54, 0.36);\n        i3 = vec3(0.88, 0.76, 0.58); m3 = vec3(0.80, 0.64, 0.44); e3 = vec3(0.62, 0.45, 0.28);\n        i4 = vec3(0.62, 0.78, 0.78); m4 = vec3(0.46, 0.66, 0.68); e4 = vec3(0.28, 0.46, 0.50);\n        o1 = 0.80; o2 = 0.76; o3 = 0.66; o4 = 0.62;\n    } else if (u_palette >= 2.5 && u_palette < 3.5) {\n        // 3: Cyanotype\n        paperTop = vec3(0.976, 0.965, 0.937); paperBot = vec3(0.953, 0.937, 0.902);\n        i1 = vec3(0.46, 0.68, 0.86); m1 = vec3(0.30, 0.54, 0.78); e1 = vec3(0.14, 0.34, 0.58);\n        i2 = vec3(0.52, 0.78, 0.84); m2 = vec3(0.36, 0.66, 0.76); e2 = vec3(0.18, 0.46, 0.58);\n        i3 = vec3(0.60, 0.74, 0.88); m3 = vec3(0.42, 0.60, 0.80); e3 = vec3(0.22, 0.38, 0.62);\n        i4 = vec3(0.92, 0.82, 0.62); m4 = vec3(0.84, 0.70, 0.46); e4 = vec3(0.68, 0.52, 0.28);\n        o1 = 0.80; o2 = 0.76; o3 = 0.64; o4 = 0.58;\n    } else if (u_palette >= 3.5 && u_palette < 4.5) {\n        // 4: Crépuscule\n        paperTop = vec3(0.984, 0.961, 0.969); paperBot = vec3(0.961, 0.933, 0.945);\n        i1 = vec3(0.76, 0.66, 0.90); m1 = vec3(0.64, 0.52, 0.84); e1 = vec3(0.44, 0.30, 0.66);\n        i2 = vec3(0.92, 0.70, 0.78); m2 = vec3(0.84, 0.54, 0.66); e2 = vec3(0.66, 0.32, 0.48);\n        i3 = vec3(0.68, 0.76, 0.92); m3 = vec3(0.52, 0.64, 0.84); e3 = vec3(0.34, 0.44, 0.68);\n        i4 = vec3(0.95, 0.82, 0.56); m4 = vec3(0.88, 0.70, 0.40); e4 = vec3(0.74, 0.52, 0.22);\n        o1 = 0.78; o2 = 0.76; o3 = 0.66; o4 = 0.62;\n    } else if (u_palette >= 4.5 && u_palette < 5.5) {\n        // 5: Sakura\n        paperTop = vec3(0.992, 0.969, 0.973); paperBot = vec3(0.976, 0.945, 0.953);\n        i1 = vec3(0.96, 0.72, 0.80); m1 = vec3(0.91, 0.58, 0.70); e1 = vec3(0.76, 0.36, 0.52);\n        i2 = vec3(0.97, 0.78, 0.68); m2 = vec3(0.93, 0.66, 0.56); e2 = vec3(0.78, 0.44, 0.38);\n        i3 = vec3(0.70, 0.84, 0.70); m3 = vec3(0.54, 0.74, 0.56); e3 = vec3(0.34, 0.54, 0.38);\n        i4 = vec3(0.92, 0.60, 0.70); m4 = vec3(0.84, 0.46, 0.58); e4 = vec3(0.66, 0.26, 0.40);\n        o1 = 0.80; o2 = 0.74; o3 = 0.62; o4 = 0.60;\n    } else if (u_palette >= 5.5 && u_palette < 6.5) {\n        // 6: Boréal\n        paperTop = vec3(0.957, 0.973, 0.980); paperBot = vec3(0.933, 0.953, 0.965);\n        i1 = vec3(0.56, 0.78, 0.90); m1 = vec3(0.38, 0.66, 0.84); e1 = vec3(0.20, 0.44, 0.64);\n        i2 = vec3(0.54, 0.84, 0.78); m2 = vec3(0.38, 0.74, 0.68); e2 = vec3(0.18, 0.52, 0.48);\n        i3 = vec3(0.68, 0.74, 0.92); m3 = vec3(0.52, 0.60, 0.84); e3 = vec3(0.32, 0.38, 0.66);\n        i4 = vec3(0.64, 0.84, 0.88); m4 = vec3(0.48, 0.74, 0.80); e4 = vec3(0.28, 0.54, 0.62);\n        o1 = 0.78; o2 = 0.76; o3 = 0.64; o4 = 0.58;\n    } else if (u_palette >= 6.5 && u_palette < 7.5) {\n        // 7: Carnet\n        paperTop = vec3(0.976, 0.949, 0.906); paperBot = vec3(0.949, 0.914, 0.855);\n        i1 = vec3(0.82, 0.66, 0.50); m1 = vec3(0.70, 0.52, 0.36); e1 = vec3(0.48, 0.32, 0.20);\n        i2 = vec3(0.90, 0.74, 0.48); m2 = vec3(0.82, 0.62, 0.34); e2 = vec3(0.64, 0.44, 0.18);\n        i3 = vec3(0.76, 0.54, 0.38); m3 = vec3(0.62, 0.40, 0.26); e3 = vec3(0.42, 0.24, 0.14);\n        i4 = vec3(0.88, 0.78, 0.62); m4 = vec3(0.78, 0.64, 0.46); e4 = vec3(0.58, 0.44, 0.28);\n        o1 = 0.80; o2 = 0.76; o3 = 0.64; o4 = 0.60;\n    } else if (u_palette >= 7.5) {\n        // 8: Alphabet\n        paperTop = vec3(0.984, 0.984, 0.973); paperBot = vec3(0.961, 0.961, 0.949);\n        i1 = vec3(0.54, 0.74, 0.98); m1 = vec3(0.32, 0.56, 0.95); e1 = vec3(0.14, 0.34, 0.78);\n        i2 = vec3(0.96, 0.62, 0.56); m2 = vec3(0.90, 0.38, 0.34); e2 = vec3(0.72, 0.18, 0.16);\n        i3 = vec3(0.99, 0.88, 0.46); m3 = vec3(0.96, 0.76, 0.22); e3 = vec3(0.82, 0.54, 0.08);\n        i4 = vec3(0.56, 0.86, 0.64); m4 = vec3(0.30, 0.72, 0.44); e4 = vec3(0.14, 0.50, 0.26);\n        o1 = 0.78; o2 = 0.68; o3 = 0.70; o4 = 0.70;\n    }\n\n    vec3 paper = mix(paperTop, paperBot, gradT);\n    vec3 c = paper * (1.0 + shade * 0.015);\n    c = glazeDay(c, w1, i1, m1, e1, o1);\n    c = glazeDay(c, w2, i2, m2, e2, o2);\n    c = glazeDay(c, w3, i3, m3, e3, o3);\n    c = glazeDay(c, w4, i4, m4, e4, o4);\n    return clamp(c * (1.0 + shade * 0.008), 0.0, 1.0);\n}\n\nvec3 evalNight(float shade, float gradT, vec3 w1, vec3 w2, vec3 w3, vec3 w4) {\n    // 0: Lavis Aquarelle (Nuit bleutée — vivid Prussian, cobalt & cerulean)\n    vec3 paperTop = vec3(0.035, 0.063, 0.125);\n    vec3 paperBot = vec3(0.031, 0.055, 0.102);\n    vec3 i1 = vec3(0.18, 0.42, 0.88); vec3 m1 = vec3(0.26, 0.52, 0.94); vec3 e1 = vec3(0.12, 0.28, 0.72);\n    vec3 i2 = vec3(0.16, 0.58, 0.88); vec3 m2 = vec3(0.28, 0.68, 0.92); vec3 e2 = vec3(0.10, 0.38, 0.70);\n    vec3 i3 = vec3(0.26, 0.60, 0.98); vec3 m3 = vec3(0.38, 0.72, 0.99); vec3 e3 = vec3(0.16, 0.40, 0.82);\n    vec3 i4 = vec3(0.24, 0.54, 0.96); vec3 m4 = vec3(0.38, 0.70, 1.00); vec3 e4 = vec3(0.14, 0.36, 0.80);\n    float o1 = 0.74; float o2 = 0.68; float o3 = 0.56; float o4 = 0.44;\n\n    if (u_palette > 0.5 && u_palette < 1.5) {\n        // 1: Sumi-e\n        paperTop = vec3(0.047, 0.051, 0.063); paperBot = vec3(0.039, 0.043, 0.055);\n        i1 = vec3(0.26, 0.28, 0.34); m1 = vec3(0.36, 0.38, 0.44); e1 = vec3(0.16, 0.17, 0.22);\n        i2 = vec3(0.32, 0.34, 0.38); m2 = vec3(0.44, 0.43, 0.46); e2 = vec3(0.20, 0.21, 0.25);\n        i3 = vec3(0.86, 0.70, 0.36); m3 = vec3(0.94, 0.80, 0.46); e3 = vec3(0.64, 0.48, 0.20);\n        i4 = vec3(0.52, 0.50, 0.48); m4 = vec3(0.72, 0.64, 0.44); e4 = vec3(0.34, 0.32, 0.30);\n        o1 = 0.74; o2 = 0.66; o3 = 0.48; o4 = 0.40;\n    } else if (u_palette >= 1.5 && u_palette < 2.5) {\n        // 2: Botanique\n        paperTop = vec3(0.035, 0.071, 0.063); paperBot = vec3(0.031, 0.063, 0.055);\n        i1 = vec3(0.14, 0.48, 0.40); m1 = vec3(0.20, 0.60, 0.50); e1 = vec3(0.08, 0.30, 0.25);\n        i2 = vec3(0.20, 0.56, 0.54); m2 = vec3(0.30, 0.68, 0.64); e2 = vec3(0.12, 0.36, 0.36);\n        i3 = vec3(0.36, 0.68, 0.52); m3 = vec3(0.48, 0.78, 0.62); e3 = vec3(0.20, 0.46, 0.34);\n        i4 = vec3(0.66, 0.72, 0.46); m4 = vec3(0.76, 0.80, 0.56); e4 = vec3(0.44, 0.50, 0.28);\n        o1 = 0.74; o2 = 0.66; o3 = 0.52; o4 = 0.38;\n    } else if (u_palette >= 2.5 && u_palette < 3.5) {\n        // 3: Cyanotype\n        paperTop = vec3(0.024, 0.067, 0.094); paperBot = vec3(0.020, 0.059, 0.086);\n        i1 = vec3(0.10, 0.44, 0.72); m1 = vec3(0.14, 0.56, 0.84); e1 = vec3(0.06, 0.28, 0.54);\n        i2 = vec3(0.10, 0.62, 0.74); m2 = vec3(0.18, 0.76, 0.86); e2 = vec3(0.06, 0.42, 0.56);\n        i3 = vec3(0.20, 0.74, 0.86); m3 = vec3(0.34, 0.86, 0.94); e3 = vec3(0.12, 0.52, 0.68);\n        i4 = vec3(0.32, 0.76, 0.88); m4 = vec3(0.48, 0.88, 0.96); e4 = vec3(0.18, 0.54, 0.72);\n        o1 = 0.76; o2 = 0.68; o3 = 0.52; o4 = 0.38;\n    } else if (u_palette >= 3.5 && u_palette < 4.5) {\n        // 4: Crépuscule\n        paperTop = vec3(0.063, 0.043, 0.098); paperBot = vec3(0.051, 0.035, 0.082);\n        i1 = vec3(0.46, 0.28, 0.82); m1 = vec3(0.58, 0.38, 0.90); e1 = vec3(0.30, 0.16, 0.62);\n        i2 = vec3(0.28, 0.36, 0.84); m2 = vec3(0.38, 0.48, 0.92); e2 = vec3(0.16, 0.22, 0.64);\n        i3 = vec3(0.76, 0.36, 0.60); m3 = vec3(0.86, 0.48, 0.70); e3 = vec3(0.56, 0.20, 0.42);\n        i4 = vec3(0.88, 0.68, 0.42); m4 = vec3(0.95, 0.78, 0.52); e4 = vec3(0.68, 0.46, 0.22);\n        o1 = 0.74; o2 = 0.66; o3 = 0.54; o4 = 0.40;\n    } else if (u_palette >= 4.5 && u_palette < 5.5) {\n        // 5: Sakura\n        paperTop = vec3(0.059, 0.047, 0.094); paperBot = vec3(0.047, 0.039, 0.078);\n        i1 = vec3(0.88, 0.44, 0.62); m1 = vec3(0.94, 0.58, 0.72); e1 = vec3(0.64, 0.24, 0.42);\n        i2 = vec3(0.28, 0.34, 0.80); m2 = vec3(0.40, 0.44, 0.88); e2 = vec3(0.16, 0.20, 0.58);\n        i3 = vec3(0.94, 0.66, 0.76); m3 = vec3(0.98, 0.78, 0.85); e3 = vec3(0.72, 0.40, 0.54);\n        i4 = vec3(0.28, 0.64, 0.52); m4 = vec3(0.40, 0.76, 0.64); e4 = vec3(0.16, 0.42, 0.34);\n        o1 = 0.68; o2 = 0.66; o3 = 0.48; o4 = 0.38;\n    } else if (u_palette >= 5.5 && u_palette < 6.5) {\n        // 6: Boréal\n        paperTop = vec3(0.024, 0.059, 0.094); paperBot = vec3(0.020, 0.051, 0.082);\n        i1 = vec3(0.14, 0.76, 0.58); m1 = vec3(0.24, 0.86, 0.68); e1 = vec3(0.06, 0.48, 0.38);\n        i2 = vec3(0.14, 0.64, 0.86); m2 = vec3(0.24, 0.76, 0.94); e2 = vec3(0.08, 0.40, 0.62);\n        i3 = vec3(0.24, 0.42, 0.88); m3 = vec3(0.36, 0.54, 0.96); e3 = vec3(0.12, 0.24, 0.64);\n        i4 = vec3(0.48, 0.40, 0.88); m4 = vec3(0.60, 0.52, 0.96); e4 = vec3(0.28, 0.22, 0.64);\n        o1 = 0.68; o2 = 0.66; o3 = 0.56; o4 = 0.42;\n    } else if (u_palette >= 6.5 && u_palette < 7.5) {\n        // 7: Carnet (zéro lumière bleue)\n        paperTop = vec3(0.075, 0.055, 0.039); paperBot = vec3(0.063, 0.047, 0.035);\n        i1 = vec3(0.64, 0.38, 0.20); m1 = vec3(0.76, 0.48, 0.26); e1 = vec3(0.42, 0.22, 0.10);\n        i2 = vec3(0.84, 0.58, 0.26); m2 = vec3(0.92, 0.68, 0.34); e2 = vec3(0.58, 0.36, 0.12);\n        i3 = vec3(0.72, 0.48, 0.32); m3 = vec3(0.84, 0.58, 0.40); e3 = vec3(0.48, 0.28, 0.16);\n        i4 = vec3(0.90, 0.74, 0.48); m4 = vec3(0.96, 0.82, 0.58); e4 = vec3(0.66, 0.48, 0.26);\n        o1 = 0.74; o2 = 0.66; o3 = 0.54; o4 = 0.38;\n    } else if (u_palette >= 7.5) {\n        // 8: Alphabet\n        paperTop = vec3(0.047, 0.059, 0.082); paperBot = vec3(0.039, 0.051, 0.071);\n        i1 = vec3(0.24, 0.52, 0.96); m1 = vec3(0.36, 0.64, 0.99); e1 = vec3(0.14, 0.34, 0.76);\n        i2 = vec3(0.90, 0.32, 0.28); m2 = vec3(0.95, 0.46, 0.40); e2 = vec3(0.64, 0.16, 0.14);\n        i3 = vec3(0.96, 0.74, 0.16); m3 = vec3(0.98, 0.82, 0.34); e3 = vec3(0.70, 0.48, 0.08);\n        i4 = vec3(0.22, 0.68, 0.38); m4 = vec3(0.34, 0.80, 0.50); e4 = vec3(0.12, 0.46, 0.24);\n        o1 = 0.72; o2 = 0.58; o3 = 0.48; o4 = 0.58;\n    }\n\n    vec3 paper = mix(paperTop, paperBot, gradT);\n    vec3 c = paper * (1.0 + shade * 0.024);\n    c = glazeNight(c, w1, i1, m1, e1, o1);\n    c = glazeNight(c, w2, i2, m2, e2, o2);\n    c = glazeNight(c, w3, i3, m3, e3, o3);\n    c = glazeNight(c, w4, i4, m4, e4, o4);\n    return clamp(c * (1.0 + shade * 0.012), 0.0, 1.0);\n}\n\nvoid main() {\n\nvec2 uv = v_uv;\nvec2 uvA = vec2(uv.x * u_aspect, uv.y);\nfloat gradT = clamp(0.5 * (uv.x + uv.y), 0.0, 1.0);\n\n// Fine stationary cold-press Arches cotton paper tooth\nfloat h0 = paperHeight(uvA);\nfloat hx = paperHeight(uvA + vec2(0.0009, 0.0));\nfloat hy = paperHeight(uvA + vec2(0.0, 0.0009));\nfloat shade = ((hx - h0) + (hy - h0)) * 5.2;\nfloat gran = 1.0 - h0;\n\n// Live Zoom (centered on screen, cotton paper tooth stays fixed!) & Airiness controls\nfloat invZoom = 1.0 / max(u_zoom, 0.25);\nvec2 centerA = vec2(0.5 * u_aspect, 0.5);\nvec2 uvZ = (uvA - centerA) * invZoom + centerA;\nfloat airShift = (clamp(u_airiness, 0.0, 1.0) - 0.5) * 0.24;\n\n// 4 zoomed-out sculpted watercolor cloud layers in 4-direction parallax:\n// Generous bare cotton paper bays (~45-55%) + crisp capillary cernes matching Antigravity themes!\n//   w1 (background): slow drift up-right\n//   w2 (mid-ground): medium drift up-left\n//   w3 (foreground): livelier drift down-right\n//   w4 (veil):       graceful drift down-left\nvec3 w1 = washLayer(uvZ, vec2(-0.018,  0.026), 1.24, 0.0, vec2(1.4,  2.2), gran, 0.49 + airShift, 0.56);\nvec3 w2 = washLayer(uvZ, vec2( 0.028,  0.020), 1.40, 2.1, vec2(7.7,  4.8), gran, 0.50 + airShift, 0.52);\nvec3 w3 = washLayer(uvZ, vec2(-0.036, -0.018), 1.56, 4.2, vec2(13.1, 9.4), gran, 0.51 + airShift, 0.48);\nvec3 w4 = washLayer(uvZ, vec2( 0.020, -0.032), 1.46, 5.5, vec2(19.8, 6.1), gran, 0.52 + airShift, 0.46);\n\nvec3 colDay = evalDay(shade, gradT, w1, w2, w3, w4);\nvec3 colNight = evalNight(shade, gradT, w1, w2, w3, w4);\nvec3 col = mix(colDay, colNight, clamp(u_dark, 0.0, 1.0));\n\n// Subtle anti-banding micro-dither\nfloat d = (hash21(uv * 1024.0 + fract(u_time)) - 0.5) / 255.0;\ngl_FragColor = vec4(clamp(col + d, 0.0, 1.0), 1.0);\n\n}\n";
+
+const params = new URLSearchParams(location.search);
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl', { antialias: false, preserveDrawingBuffer: true });
+if (!gl) { document.body.innerText = 'WebGL unavailable'; throw new Error('No WebGL'); }
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const err = gl.getShaderInfoLog(s);
+    console.error('SHADER_COMPILE_ERROR:', err);
+    document.title = 'SHADER_ERROR';
+    throw new Error(err);
+  }
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+const locPos = gl.getAttribLocation(prog, 'a_pos');
+gl.enableVertexAttribArray(locPos);
+gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
+
+const uTime = gl.getUniformLocation(prog, 'u_time');
+const uAspect = gl.getUniformLocation(prog, 'u_aspect');
+const uDark = gl.getUniformLocation(prog, 'u_dark');
+const uPalette = gl.getUniformLocation(prog, 'u_palette');
+const uZoom = gl.getUniformLocation(prog, 'u_zoom');
+const uAiriness = gl.getUniformLocation(prog, 'u_airiness');
+
+const palEl = document.getElementById('palette');
+const modeEl = document.getElementById('mode');
+const speedEl = document.getElementById('speed');
+const zoomEl = document.getElementById('zoom');
+const airEl = document.getElementById('airiness');
+const hud = document.getElementById('hud');
+
+if (params.has('palette')) palEl.value = params.get('palette');
+if (params.has('mode')) modeEl.value = params.get('mode');
+if (params.has('hud') && params.get('hud') === '0') hud.classList.add('hidden');
+
+document.getElementById('fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+document.getElementById('hide').onclick = () => hud.classList.add('hidden');
+window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'h') hud.classList.toggle('hidden'); });
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.floor(window.innerWidth * dpr);
+  canvas.height = Math.floor(window.innerHeight * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+window.addEventListener('resize', resize);
+resize();
+
+let t = Number(params.get('t') || 4.0);
+let curDark = modeEl.value === 'light' ? 0.0 : 1.0;
+let last = performance.now();
+
+function targetDark() {
+  if (modeEl.value === 'dark') return 1.0;
+  if (modeEl.value === 'light') return 0.0;
+  const now = new Date();
+  const h = now.getHours() + now.getMinutes() / 60;
+  const s = 0.5 + 0.5 * Math.cos(((h - 1.0) / 24.0) * Math.PI * 2.0);
+  const k = Math.max(0, Math.min(1, (s - 0.25) / 0.5));
+  return k * k * (3 - 2 * k);
+}
+
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  t += dt * Number(speedEl.value);
+  curDark += (targetDark() - curDark) * Math.min(1, dt * 3.0);
+  gl.uniform1f(uTime, t);
+  gl.uniform1f(uAspect, canvas.width / Math.max(canvas.height, 1));
+  gl.uniform1f(uDark, curDark);
+  gl.uniform1f(uPalette, Number(palEl.value));
+  gl.uniform1f(uZoom, Number(zoomEl.value));
+  gl.uniform1f(uAiriness, Number(airEl.value));
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
