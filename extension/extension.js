@@ -72,6 +72,7 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
         this._paletteLoc = this.get_uniform_location('u_palette');
         this._zoomLoc = this.get_uniform_location('u_zoom');
         this._airinessLoc = this.get_uniform_location('u_airiness');
+        this._grainLoc = this.get_uniform_location('u_grain');
     }
 
     vfunc_build_pipeline() {
@@ -83,13 +84,14 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
         );
     }
 
-    updateUniforms(timeSec, aspect, darkMix, paletteIndex, zoom, airiness) {
+    updateUniforms(timeSec, aspect, darkMix, paletteIndex, zoom, airiness, grain) {
         this.set_uniform_float(this._timeLoc, 1, [timeSec]);
         this.set_uniform_float(this._aspectLoc, 1, [aspect]);
         this.set_uniform_float(this._darkLoc, 1, [darkMix]);
         this.set_uniform_float(this._paletteLoc, 1, [paletteIndex]);
         this.set_uniform_float(this._zoomLoc, 1, [zoom]);
         this.set_uniform_float(this._airinessLoc, 1, [airiness]);
+        this.set_uniform_float(this._grainLoc, 1, [grain]);
         this.queue_repaint();
     }
 });
@@ -243,6 +245,15 @@ class LavisIndicator extends PanelMenu.Button {
                     this._settings.set_double('airiness', q);
             }
         );
+        this._grainCtrl = this._addSlider(
+            T('Paper grain', 'Grain du papier'), 0.0, 1.0, 0.15,
+            v => `${Math.round(v * 100)} %`,
+            v => {
+                const q = Math.round(v * 100) / 100;
+                if (Math.abs(q - this._settings.get_double('grain')) >= 0.005)
+                    this._settings.set_double('grain', q);
+            }
+        );
         this._fpsCtrl = this._addSlider(
             T('Frame rate', 'Fluidité'), 15, 60, 30,
             v => `${Math.round(v / 5) * 5} ${T('fps', 'ips')}`,
@@ -262,6 +273,7 @@ class LavisIndicator extends PanelMenu.Button {
             this._settings.set_double('speed', 1.2);
             this._settings.set_double('zoom', 1.0);
             this._settings.set_double('airiness', 0.5);
+            this._settings.set_double('grain', 0.15);
             this._settings.set_int('fps', 30);
         });
         this.menu.addMenuItem(resetItem);
@@ -373,6 +385,7 @@ class LavisIndicator extends PanelMenu.Button {
             this._speedCtrl.setValue(this._settings.get_double('speed'));
             this._zoomCtrl.setValue(this._settings.get_double('zoom'));
             this._airCtrl.setValue(this._settings.get_double('airiness'));
+            this._grainCtrl.setValue(this._settings.get_double('grain'));
             this._fpsCtrl.setValue(this._settings.get_int('fps'));
 
             const isDark = this._ext._currentDark >= 0.5;
@@ -616,8 +629,9 @@ export default class LavisAquarelleLiveExtension extends Extension {
         const palette = this._settings.get_int('palette');
         const zoom = this._settings.get_double('zoom');
         const airiness = this._settings.get_double('airiness');
+        const grain = this._settings.get_double('grain');
         for (const item of this._effects)
-            item.effect.updateUniforms(this._timeSec, item.aspect, this._currentDark, palette, zoom, airiness);
+            item.effect.updateUniforms(this._timeSec, item.aspect, this._currentDark, palette, zoom, airiness, grain);
     }
 
     _rebuildActors() {

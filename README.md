@@ -12,7 +12,7 @@ A real-time GPU **GLSL organic watercolor live wallpaper** extension and **airy 
   - Instant **Live / Static** switch and **Motion Pause** toggle (0% GPU when off or frozen)
   - All **9 paired Light & Dark palettes** with color swatches (stays open on click for effortless live comparison)
   - **Day / Night / Auto / 24h Solar Cycle** modes with smooth crossfades
-  - Real-time **Speed**, **Zoom**, **Paper Airiness**, and **Frame Rate (FPS)** sliders
+  - Real-time **Speed**, **Zoom**, **Paper Airiness**, **Paper Grain (0–100%)**, and **Frame Rate (FPS)** sliders
   - Automatic **English / French** localization based on system locale
 - **Battery-friendly smart GPU pause** — automatically pauses GPU rendering (0% GPU) whenever maximized or fullscreen windows cover your monitors, and preserves the exact watercolor phase across screen lock/unlock.
 - **Airy high-contrast static 1080p wallpapers** — optional standalone 1-core Python generator producing all 18 paired Light & Dark PNGs (~55–60% bare cotton paper) plus GNOME Appearance & 24h Solar XML entries, automatically kept in sync with your active palette.

@@ -51,6 +51,12 @@
       <summary>Bare cotton paper airiness</summary>
       <description>Proportion of bare unpainted cotton paper visible (0.0 = lush/dense, 0.5 = balanced, 1.0 = ultra-airy).</description>
     </key>
+    <key name="grain" type="d">
+      <default>0.15</default>
+      <range min="0.0" max="1.0"/>
+      <summary>Cotton paper grain intensity</summary>
+      <description>Paper tooth and pigment granulation intensity (0.0 = silky smooth / zero grain, 0.15 = delicate fine paper, 1.0 = rough cold-press paper).</description>
+    </key>
     <key name="fps" type="i">
       <default>30</default>
       <range min="10" max="60"/>

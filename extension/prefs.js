@@ -39,7 +39,7 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
 
         // --- Appearance & Palette ---
         const groupAppearance = new Adw.PreferencesGroup({
-            title: T('Appearance & Palette', 'Ambiance & Palette'),
+            title: T('Appearance &amp; Palette', 'Ambiance &amp; Palette'),
             description: T(
                 'Real-time GPU GLSL watercolor shader with 4-direction parallax over stationary cotton paper.',
                 'Shader GLSL temps réel en parallaxe 4 directions sur papier coton fixe.'
@@ -91,7 +91,7 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
 
         // --- Composition & Motion ---
         const groupMotion = new Adw.PreferencesGroup({
-            title: T('Composition & Animation', 'Composition & Animation'),
+            title: T('Composition &amp; Animation', 'Composition &amp; Animation'),
         });
         page.add(groupMotion);
 
@@ -137,6 +137,21 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         settings.bind('airiness', airRow, 'value', Gio.SettingsBindFlags.DEFAULT);
         groupMotion.add(airRow);
 
+        const grainRow = new Adw.SpinRow({
+            title: T('Paper grain', 'Grain du papier'),
+            subtitle: T(
+                '0.0 = silky smooth (zero grain), 0.15 = delicate paper, 1.0 = rough cold-press',
+                '0.0 = lisse soyeux (zéro grain), 0.15 = papier fin, 1.0 = grain marqué'
+            ),
+            digits: 2,
+            adjustment: new Gtk.Adjustment({
+                lower: 0.0, upper: 1.0, step_increment: 0.05, page_increment: 0.15,
+                value: settings.get_double('grain'),
+            }),
+        });
+        settings.bind('grain', grainRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        groupMotion.add(grainRow);
+
         const fpsRow = new Adw.SpinRow({
             title: T('Frame rate (FPS)', 'Images par seconde (FPS)'),
             subtitle: T('30 fps recommended for low GPU usage', '30 ips recommandé (très économe sur GPU)'),
@@ -150,7 +165,7 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
 
         // --- Desktop & Power ---
         const groupDesktop = new Adw.PreferencesGroup({
-            title: T('Desktop & Battery', 'Bureau & Batterie'),
+            title: T('Desktop &amp; Battery', 'Bureau &amp; Batterie'),
         });
         page.add(groupDesktop);
 

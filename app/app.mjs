@@ -258,7 +258,7 @@ app.connect('activate', () => {
         application: app,
         title: 'Lavis Aquarelle',
         default_width: 540,
-        default_height: 820,
+        default_height: 860,
     });
 
     const toolbarView = new Adw.ToolbarView();
@@ -485,6 +485,15 @@ app.connect('activate', () => {
                 settings.set_double('airiness', q);
         }
     );
+    const grainCtrl = addSliderRow(
+        T('Paper grain', 'Grain du papier'), 0.0, 1.0, 0.05, 0.15,
+        v => `${Math.round(v * 100)} %`,
+        v => {
+            const q = Math.round(v * 100) / 100;
+            if (Math.abs(q - settings.get_double('grain')) >= 0.005)
+                settings.set_double('grain', q);
+        }
+    );
     const fpsCtrl = addSliderRow(
         T('Frame rate', 'Fluidité'), 15, 60, 5, 30,
         v => `${Math.round(v / 5) * 5} ${T('fps', 'ips')}`,
@@ -545,6 +554,7 @@ app.connect('activate', () => {
             speedCtrl.setValue(settings.get_double('speed'));
             zoomCtrl.setValue(settings.get_double('zoom'));
             airCtrl.setValue(settings.get_double('airiness'));
+            grainCtrl.setValue(settings.get_double('grain'));
             fpsCtrl.setValue(settings.get_int('fps'));
 
             reloginBanner.revealed = !extInfo.discovered;
@@ -578,6 +588,7 @@ app.connect('activate', () => {
         settings.set_double('speed', 1.2);
         settings.set_double('zoom', 1.0);
         settings.set_double('airiness', 0.5);
+        settings.set_double('grain', 0.15);
         settings.set_int('fps', 30);
     });
 

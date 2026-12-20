@@ -13,6 +13,7 @@ uniform float u_dark;
 uniform float u_palette;
 uniform float u_zoom;
 uniform float u_airiness;
+uniform float u_grain;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -55,11 +56,11 @@ float fbm3(vec2 p) {
 
 // Fine high-res cold-press Arches cotton rag paper tooth (stationary!)
 float paperHeight(vec2 p) {
-    float h = 0.34 * vnoise(p * 68.0)
-            + 0.30 * vnoise(p * 155.0)
-            + 0.22 * vnoise(p * 330.0)
-            + 0.08 * vnoise(vec2(p.x * 115.0, p.y * 440.0))
-            + 0.06 * vnoise(vec2(p.x * 440.0, p.y * 115.0));
+    float h = 0.42 * vnoise(p * 48.0)
+            + 0.30 * vnoise(p * 110.0)
+            + 0.18 * vnoise(p * 220.0)
+            + 0.05 * vnoise(vec2(p.x * 85.0, p.y * 280.0))
+            + 0.05 * vnoise(vec2(p.x * 280.0, p.y * 85.0));
     return h;
 }
 
@@ -69,7 +70,7 @@ float paperHeight(vec2 p) {
 //   z = internal pigment tone variation (0..1)
 vec3 washLayer(
     vec2 uvA, vec2 vel, float scale, float swayPhase,
-    vec2 seedShift, float gran, float thresh, float density
+    vec2 seedShift, float granDev, float thresh, float density
 ) {
     vec2 perp = normalize(vec2(-vel.y, vel.x));
     vec2 sway = perp * (0.038 * sin(u_time * 0.20 + swayPhase));
@@ -113,21 +114,22 @@ vec3 washLayer(
         }
     }
 
-    float fMain = fbm3(pw * 2.15);
-    float fFine = fbm2(pw * 6.20);
-    float wet = env + 0.44 * fMain + 0.14 * fFine;
+    float fMain = fbm3(pw * 2.05);
+    float fFine = fbm2(pw * 4.10);
+    float wet = env + 0.44 * fMain + 0.075 * fFine;
 
     // Soft wet-on-wet watercolor diffusion with subtle wet-pooling hollow interior
+    // granDev is zero-mean and scaled by u_grain (0.0 -> 100% silky liquid watercolor!)
     float outer = smoothstep(thresh - 0.155, thresh + 0.145, wet);
     float inner = smoothstep(thresh + 0.12, thresh + 0.52, wet);
-    float body = outer * (1.0 - 0.26 * inner) * (0.86 + 0.26 * gran);
+    float body = outer * (1.0 - 0.26 * inner) * (1.0 + 0.22 * granDev);
 
     // Selective organic capillary drying rim (sharp cerne on ~45% of edges, feathered mist on ~55%)
     float ring = exp(-0.5 * pow((wet - (thresh + 0.052)) / 0.050, 2.0));
-    float edgeMask = smoothstep(-0.06, 0.52, fMain * 0.72 + fFine * 0.58 + 0.20 * (gran - 0.5));
-    float edge = ring * edgeMask * (0.78 + 0.36 * gran);
+    float edgeMask = smoothstep(-0.06, 0.52, fMain * 0.78 + fFine * 0.32 + 0.22 * granDev);
+    float edge = ring * edgeMask * (0.96 + 0.26 * granDev);
 
-    float tone = smoothstep(-0.45, 0.45, fMain + 0.24 * (gran - 0.5));
+    float tone = smoothstep(-0.45, 0.45, fMain + 0.22 * granDev);
     return vec3(clamp(body, 0.0, 1.10), clamp(edge, 0.0, 1.0), tone);
 }
 
@@ -327,12 +329,17 @@ vec2 uv = cogl_tex_coord_in[0].xy;
 vec2 uvA = vec2(uv.x * u_aspect, uv.y);
 float gradT = clamp(0.5 * (uv.x + uv.y), 0.0, 1.0);
 
-// Fine stationary cold-press Arches cotton paper tooth
-float h0 = paperHeight(uvA);
-float hx = paperHeight(uvA + vec2(0.0009, 0.0));
-float hy = paperHeight(uvA + vec2(0.0, 0.0009));
-float shade = ((hx - h0) + (hy - h0)) * 5.2;
-float gran = 1.0 - h0;
+// Fine stationary cold-press Arches cotton paper tooth (controllable via u_grain: 0 = silky smooth)
+float g = clamp(u_grain, 0.0, 1.0);
+float shade = 0.0;
+float granDev = 0.0;
+if (g > 0.001) {
+    float h0 = paperHeight(uvA);
+    float hx = paperHeight(uvA + vec2(0.0008, 0.0));
+    float hy = paperHeight(uvA + vec2(0.0, 0.0008));
+    shade = clamp(((hx - h0) + (hy - h0)) * 2.4, -0.55, 0.55) * g;
+    granDev = (0.5 - h0) * g;
+}
 
 // Live Zoom (centered on screen, cotton paper tooth stays fixed!) & Airiness controls
 float invZoom = 1.0 / max(u_zoom, 0.25);
@@ -346,16 +353,16 @@ float airShift = (clamp(u_airiness, 0.0, 1.0) - 0.5) * 0.24;
 //   w2 (mid-ground): medium drift up-left
 //   w3 (foreground): livelier drift down-right
 //   w4 (veil):       graceful drift down-left
-vec3 w1 = washLayer(uvZ, vec2(-0.018,  0.026), 1.24, 0.0, vec2(1.4,  2.2), gran, 0.49 + airShift, 0.56);
-vec3 w2 = washLayer(uvZ, vec2( 0.028,  0.020), 1.40, 2.1, vec2(7.7,  4.8), gran, 0.50 + airShift, 0.52);
-vec3 w3 = washLayer(uvZ, vec2(-0.036, -0.018), 1.56, 4.2, vec2(13.1, 9.4), gran, 0.51 + airShift, 0.48);
-vec3 w4 = washLayer(uvZ, vec2( 0.020, -0.032), 1.46, 5.5, vec2(19.8, 6.1), gran, 0.52 + airShift, 0.46);
+vec3 w1 = washLayer(uvZ, vec2(-0.018,  0.026), 1.24, 0.0, vec2(1.4,  2.2), granDev, 0.49 + airShift, 0.56);
+vec3 w2 = washLayer(uvZ, vec2( 0.028,  0.020), 1.40, 2.1, vec2(7.7,  4.8), granDev, 0.50 + airShift, 0.52);
+vec3 w3 = washLayer(uvZ, vec2(-0.036, -0.018), 1.56, 4.2, vec2(13.1, 9.4), granDev, 0.51 + airShift, 0.48);
+vec3 w4 = washLayer(uvZ, vec2( 0.020, -0.032), 1.46, 5.5, vec2(19.8, 6.1), granDev, 0.52 + airShift, 0.46);
 
 vec3 colDay = evalDay(shade, gradT, w1, w2, w3, w4);
 vec3 colNight = evalNight(shade, gradT, w1, w2, w3, w4);
 vec3 col = mix(colDay, colNight, clamp(u_dark, 0.0, 1.0));
 
-// Subtle anti-banding micro-dither
-float d = (hash21(uv * 1024.0 + fract(u_time)) - 0.5) / 255.0;
+// Stationary sub-LSB anti-banding micro-dither (zero 30fps shimmer on dark screens)
+float d = (hash21(uv * 1024.0) - 0.5) * (0.65 / 255.0);
 cogl_color_out = vec4(clamp(col + d, 0.0, 1.0), 1.0);
 `;
