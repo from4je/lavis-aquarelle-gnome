@@ -278,21 +278,6 @@ export default class LavisAquarellePrefs extends ExtensionPreferences {
         settings.bind('airiness', airRow, 'value', Gio.SettingsBindFlags.DEFAULT);
         groupMotion.add(airRow);
 
-        const grainRow = new Adw.SpinRow({
-            title: T('Paper grain', 'Grain du papier'),
-            subtitle: T(
-                '0.0 = silky smooth (zero grain), 0.15 = delicate paper, 1.0 = rough cold-press',
-                '0.0 = lisse soyeux (zéro grain), 0.15 = papier fin, 1.0 = grain marqué'
-            ),
-            digits: 2,
-            adjustment: new Gtk.Adjustment({
-                lower: 0.0, upper: 1.0, step_increment: 0.05, page_increment: 0.15,
-                value: settings.get_double('grain'),
-            }),
-        });
-        settings.bind('grain', grainRow, 'value', Gio.SettingsBindFlags.DEFAULT);
-        groupMotion.add(grainRow);
-
         const fpsRow = new Adw.SpinRow({
             title: T('Frame rate (FPS)', 'Images par seconde (FPS)'),
             subtitle: T('0 = Auto VSync (match monitor Hz), or 15–240 fps (30 fps low battery)', '0 = Auto VSync (fréquence de l’écran), ou 15–240 ips (30 ips économe)'),

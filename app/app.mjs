@@ -657,15 +657,6 @@ app.connect('activate', () => {
                 settings.set_double('airiness', q);
         }
     );
-    const grainCtrl = addSliderRow(
-        T('Paper grain', 'Grain du papier'), 0.0, 1.0, 0.05, 0.15,
-        v => `${Math.round(v * 100)} %`,
-        v => {
-            const q = Math.round(v * 100) / 100;
-            if (Math.abs(q - settings.get_double('grain')) >= 0.005)
-                settings.set_double('grain', q);
-        }
-    );
     const scaleCtrl = addSliderRow(
         T('GPU quality', 'Qualité GPU'), 0.5, 1.0, 0.05, 0.75,
         v => `${Math.round(v * 20) * 5} %`,
@@ -726,8 +717,6 @@ app.connect('activate', () => {
                 zoomCtrl.setValue(settings.get_double('zoom'));
             if (!key || key === 'airiness')
                 airCtrl.setValue(settings.get_double('airiness'));
-            if (!key || key === 'grain')
-                grainCtrl.setValue(settings.get_double('grain'));
             if (!key || key === 'render-scale')
                 scaleCtrl.setValue(settings.get_double('render-scale'));
             if (!key || key === 'fps')
@@ -808,7 +797,6 @@ app.connect('activate', () => {
         settings.set_double('speed', 1.2);
         settings.set_double('zoom', 1.0);
         settings.set_double('airiness', 0.5);
-        settings.set_double('grain', 0.15);
         settings.set_double('render-scale', 0.75);
         settings.set_int('fps', 30);
         settings.set_double('orbit-tilt', 26.0);

@@ -290,8 +290,6 @@ def fbm_periodic(x, y, seed, octaves):
     return out
 
 
-_PAPER_CACHE = {}
-_TILED_PAPER_CACHE = {}
 _GRID_CACHE = {}
 
 
@@ -320,61 +318,10 @@ def get_wash_grid(w, h):
     return res
 
 
-def get_tiled_paper(dark, width, height):
-    key = (dark, width, height)
-    if key in _TILED_PAPER_CACHE:
-        return _TILED_PAPER_CACHE[key]
-    paper_tile = get_paper_tile(dark=dark)
-    reps_y = (height + 191) // 192
-    reps_x = (width + 191) // 192
-    pt = np.tile(paper_tile, (reps_y, reps_x, 1))[:height, :width, :].copy()
-    _TILED_PAPER_CACHE[key] = pt
-    return pt
-
-
-def get_paper_tile(dark=False):
-    key = "dark" if dark else "light"
-    if key in _PAPER_CACHE:
-        return _PAPER_CACHE[key]
-    size = 256
-    rng = np.random.default_rng(88 if dark else 77)
-    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
-    u = xx / float(size)
-    v = yy / float(size)
-
-    def tile_noise(nx, ny):
-        g = rng.uniform(-1.0, 1.0, (ny, nx)).astype(np.float32)
-        return sample_periodic(g, u * nx, v * ny)
-
-    h = (
-        0.34 * tile_noise(12, 12)
-        + 0.30 * tile_noise(26, 26)
-        + 0.20 * tile_noise(56, 56)
-        + 0.09 * tile_noise(18, 72)
-        + 0.07 * tile_noise(72, 18)
-    ).astype(np.float32)
-    h = (h - h.min()) / max(float(h.max() - h.min()), 1e-5)
-    dx = np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1)
-    dy = np.roll(h, -1, axis=0) - np.roll(h, 1, axis=0)
-    shade = dx * 0.72 + dy * 0.69
-
-    if not dark:
-        val = np.clip(0.988 + 0.12 * shade - 0.020 * (1.0 - h), 0.88, 1.0)
-        rgb = np.stack([val, val * 0.996, val * 0.990], axis=-1)
-    else:
-        val = np.clip(0.50 + 0.38 * shade + 0.08 * (h - 0.5), 0.25, 0.75)
-        rgb = np.stack([val * 0.94, val * 0.98, np.clip(val * 1.05, 0.0, 1.0)], axis=-1)
-
-    pt_u8 = np.clip(rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    res = np.asarray(Image.fromarray(pt_u8, mode="RGB").resize((192, 192), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
-    _PAPER_CACHE[key] = res
-    return res
-
-
 def render_airy_wash(
     w, h, seed, lobes, color_inner, color_mid, color_edge,
     max_alpha=0.95, threshold=0.41, softness=0.112, edge_boost=0.58,
-    hollow=0.32, gran_amp=0.20,
+    hollow=0.32,
 ):
     x, y, aspect, frame_mask, _t_grad, cx, cy = get_wash_grid(w, h)
 
@@ -411,17 +358,12 @@ def render_airy_wash(
             env[mask] += weight * np.exp(-1.75 * r2[mask])
         del dx, dy, u, v, r2, mask
 
-    # Fine watercolor detail & granulation (max grid 84x56 -> >11px/cell at 1/2 res, bicubic C2 exact!)
+    # Fine watercolor detail (max grid 48x32 -> bicubic C2 exact!)
     f_fine = upsample_field(
         fbm_periodic(xw[::2, ::2], yw[::2, ::2], seed + 11, [(24, 16, 1.0, 15.0), (48, 32, 0.48, 30.0)]),
         w, h,
     )
-    gran_field = upsample_field(
-        fbm_periodic(x[::2, ::2], y[::2, ::2], seed + 20, [(18, 12, 0.50, 12.0), (40, 26, 0.30, 28.0), (84, 56, 0.20, 60.0)]),
-        w, h,
-    )
     del xw, yw
-    granulation = np.clip(1.0 + gran_amp * gran_field, 0.74, 1.26)
 
     wet = (env + 0.30 * f_main + 0.11 * f_fine) * frame_mask
     del env
@@ -438,21 +380,21 @@ def render_airy_wash(
     if np.any(rmask):
         ring[rmask] = np.exp(-0.5 * (ring_d[rmask] ** 2))
     del wet, ring_d, rmask
-    ring_var = smoothstep(-0.08, 0.52, 0.68 * f_main + 0.55 * f_fine + 0.25 * gran_field)
+    ring_var = smoothstep(-0.08, 0.52, 0.68 * f_main + 0.55 * f_fine)
     del f_fine
     edge = ring * ring_var * edge_boost * frame_mask
     del ring, ring_var
 
-    alpha = np.clip((body * granulation + edge * (0.62 + 0.45 * granulation)) * max_alpha, 0.0, 1.0)
-    del body, granulation
+    alpha = np.clip((body + edge * 1.07) * max_alpha, 0.0, 1.0)
+    del body
     alpha[alpha < 0.004] = 0.0
 
     c_in = np.array(color_inner, dtype=np.float32)[None, None, :]
     c_md = np.array(color_mid, dtype=np.float32)[None, None, :]
     c_ed = np.array(color_edge, dtype=np.float32)[None, None, :]
 
-    t_mid = smoothstep(-0.45, 0.45, f_main + 0.25 * gran_field)[..., None]
-    del f_main, gran_field
+    t_mid = smoothstep(-0.45, 0.45, f_main)[..., None]
+    del f_main
     rgb = c_in * (1.0 - t_mid) + c_md * t_mid
     t_edge = np.clip(edge * (0.90 / max(edge_boost, 0.1)), 0.0, 0.95)[..., None]
     del edge, t_mid
@@ -475,21 +417,6 @@ def render_desktop_png(cfg, out_path, is_dark=False, width=1920, height=1080):
         c1 + (c2 - c1) * ((t_grad - 0.5) * 2.0),
     ).astype(np.float32)
 
-    pt = get_tiled_paper(is_dark, width, height)
-
-    def blend_paper(base_rgb, tile_rgb, op):
-        if not is_dark:
-            blended = base_rgb * tile_rgb
-        else:
-            blended = np.where(
-                tile_rgb < 0.5,
-                base_rgb - (1.0 - 2.0 * tile_rgb) * base_rgb * (1.0 - base_rgb),
-                base_rgb + (2.0 * tile_rgb - 1.0) * (np.sqrt(np.clip(base_rgb, 0.0, 1.0)) - base_rgb),
-            )
-        return base_rgb * (1.0 - op) + blended * op
-
-    canvas = blend_paper(canvas, pt, 0.20 if is_dark else 0.56)
-
     layout = [
         [(0.24, 0.66, 0.24, 0.22, -0.38, 1.08), (0.43, 0.48, 0.18, 0.16, 0.24, 0.84)],
         [(0.74, 0.30, 0.25, 0.22, 0.32, 1.08), (0.56, 0.44, 0.17, 0.15, -0.22, 0.82)],
@@ -507,7 +434,7 @@ def render_desktop_png(cfg, out_path, is_dark=False, width=1920, height=1080):
             max_alpha=0.95, threshold=0.41,
             softness=0.128 if is_dark else 0.112,
             edge_boost=0.30 if is_dark else 0.58,
-            hollow=0.32, gran_amp=0.16 if is_dark else 0.22,
+            hollow=0.32,
         )
         rgba_u8 = np.empty((rh, rw, 4), dtype=np.uint8)
         rgba_u8[..., :3] = np.clip(rgb_s * 255.0 + 0.5, 0, 255).astype(np.uint8)
@@ -524,7 +451,6 @@ def render_desktop_png(cfg, out_path, is_dark=False, width=1920, height=1080):
             canvas = canvas * (1.0 - a) + (1.0 - (1.0 - canvas) * (1.0 - rgb)) * a
         del rgb_s, a_s, rgba_u8, up, rgb, a
 
-    canvas = blend_paper(canvas, pt, 0.08 if is_dark else 0.22)
     out_img = Image.fromarray(np.clip(canvas * 255.0 + 0.5, 0, 255).astype(np.uint8), mode="RGB")
     out_img.save(out_path, format="PNG", compress_level=4)
     print(f"  [png] {os.path.basename(out_path):32s} {width}x{height} ({os.path.getsize(out_path)/(1024*1024):.2f} MiB) in {time.time()-t0:.2f}s")

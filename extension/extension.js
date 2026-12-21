@@ -115,7 +115,6 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
         this._darkLoc = this.get_uniform_location('u_dark');
         this._zoomLoc = this.get_uniform_location('u_zoom');
         this._airinessLoc = this.get_uniform_location('u_airiness');
-        this._grainLoc = this.get_uniform_location('u_grain');
         this._palLocs = PALETTE_UNIFORM_NAMES.map(name => this.get_uniform_location(name));
 
         // Pre-allocated uniform scratch buffers (zero per-frame JS array allocations!)
@@ -126,7 +125,6 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
         this._lastPalette = -1;
         this._lastZoom = -1;
         this._lastAir = -1;
-        this._lastGrain = -1;
     }
 
     vfunc_build_pipeline() {
@@ -143,7 +141,7 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
         this.set_uniform_float(loc, 1, this._u1);
     }
 
-    updateUniforms(driftFlat, aspect, darkMix, paletteIndex, zoom, airiness, grain) {
+    updateUniforms(driftFlat, aspect, darkMix, paletteIndex, zoom, airiness) {
         // 1 single FFI array upload for all 4 layer drifts + sway (0 GPU sin()!)
         this.set_uniform_float(this._driftLoc, 4, driftFlat);
 
@@ -158,10 +156,6 @@ class WatercolorShaderEffect extends Shell.GLSLEffect {
         if (airiness !== this._lastAir) {
             this._lastAir = airiness;
             this._set1f(this._airinessLoc, airiness);
-        }
-        if (grain !== this._lastGrain) {
-            this._lastGrain = grain;
-            this._set1f(this._grainLoc, grain);
         }
 
         // Only re-upload the 14 palette vec4s when palette or darkMix actually changed
@@ -246,7 +240,6 @@ const DirectWatercolorContent = GObject.registerClass({
         this._aspectLoc = pipeline.get_uniform_location('u_aspect');
         this._darkLoc = pipeline.get_uniform_location('u_dark');
         this._zoomLoc = pipeline.get_uniform_location('u_zoom');
-        this._grainLoc = pipeline.get_uniform_location('u_grain');
         this._palLocs = Array.from({length: 46}, (_, i) => pipeline.get_uniform_location(`u_pal[${i}]`));
 
         if (isOrbit) {
@@ -272,7 +265,6 @@ const DirectWatercolorContent = GObject.registerClass({
         this._lastPalette = -1;
         this._lastZoom = -1;
         this._lastAir = -1;
-        this._lastGrain = -1;
     }
 
     vfunc_get_preferred_size() {
@@ -295,7 +287,7 @@ const DirectWatercolorContent = GObject.registerClass({
             this._pipeline.set_uniform_1f(loc, v);
     }
 
-    _syncCommon(aspect, darkMix, paletteIndex, zoom, grain) {
+    _syncCommon(aspect, darkMix, paletteIndex, zoom) {
         if (aspect !== this._lastAspect) {
             this._lastAspect = aspect;
             this._u1f(this._aspectLoc, aspect);
@@ -303,10 +295,6 @@ const DirectWatercolorContent = GObject.registerClass({
         if (zoom !== this._lastZoom) {
             this._lastZoom = zoom;
             this._u1f(this._zoomLoc, zoom);
-        }
-        if (grain !== this._lastGrain) {
-            this._lastGrain = grain;
-            this._u1f(this._grainLoc, grain);
         }
 
         const darkChanged = Math.abs(darkMix - this._lastDark) > 0.0005;
@@ -321,10 +309,10 @@ const DirectWatercolorContent = GObject.registerClass({
         }
     }
 
-    updateParallax(driftFlat, aspect, darkMix, paletteIndex, zoom, airiness, grain) {
+    updateParallax(driftFlat, aspect, darkMix, paletteIndex, zoom, airiness) {
         if (!this._pipeline)
             return;
-        this._syncCommon(aspect, darkMix, paletteIndex, zoom, grain);
+        this._syncCommon(aspect, darkMix, paletteIndex, zoom);
         if (airiness !== this._lastAir) {
             this._lastAir = airiness;
             this._u1f(this._airLoc, airiness);
@@ -334,10 +322,10 @@ const DirectWatercolorContent = GObject.registerClass({
         this.invalidate();
     }
 
-    updateOrbit(aspect, darkMix, paletteIndex, zoom, grain, orbitState) {
+    updateOrbit(aspect, darkMix, paletteIndex, zoom, orbitState) {
         if (!this._pipeline)
             return;
-        this._syncCommon(aspect, darkMix, paletteIndex, zoom, grain);
+        this._syncCommon(aspect, darkMix, paletteIndex, zoom);
 
         const om = orbitState.meta;
         const bb = orbitState.boundsBack;
@@ -375,7 +363,6 @@ class WatercolorOrbitEffect extends Shell.GLSLEffect {
         this._aspectLoc = this.get_uniform_location('u_aspect');
         this._darkLoc = this.get_uniform_location('u_dark');
         this._zoomLoc = this.get_uniform_location('u_zoom');
-        this._grainLoc = this.get_uniform_location('u_grain');
         this._metaLoc = this.get_uniform_location('u_orbitMeta');
         this._bBackLoc = this.get_uniform_location('u_boundsBack');
         this._bFrontLoc = this.get_uniform_location('u_boundsFront');
@@ -389,7 +376,6 @@ class WatercolorOrbitEffect extends Shell.GLSLEffect {
         this._lastDark = -1;
         this._lastPalette = -1;
         this._lastZoom = -1;
-        this._lastGrain = -1;
     }
 
     vfunc_build_pipeline() {
@@ -406,7 +392,7 @@ class WatercolorOrbitEffect extends Shell.GLSLEffect {
         this.set_uniform_float(loc, 1, this._u1);
     }
 
-    updateUniforms(aspect, darkMix, paletteIndex, zoom, grain, orbitState) {
+    updateUniforms(aspect, darkMix, paletteIndex, zoom, orbitState) {
         if (aspect !== this._lastAspect) {
             this._lastAspect = aspect;
             this._set1f(this._aspectLoc, aspect);
@@ -414,10 +400,6 @@ class WatercolorOrbitEffect extends Shell.GLSLEffect {
         if (zoom !== this._lastZoom) {
             this._lastZoom = zoom;
             this._set1f(this._zoomLoc, zoom);
-        }
-        if (grain !== this._lastGrain) {
-            this._lastGrain = grain;
-            this._set1f(this._grainLoc, grain);
         }
 
         const darkChanged = Math.abs(darkMix - this._lastDark) > 0.0005;
@@ -652,15 +634,6 @@ class LavisIndicator extends PanelMenu.Button {
                     this._settings.set_double('orbit-spread', q);
             }
         );
-        this._grainCtrl = this._addSlider(
-            T('Paper grain', 'Grain du papier'), 0.0, 1.0, 0.15,
-            v => `${Math.round(v * 100)} %`,
-            v => {
-                const q = Math.round(v * 100) / 100;
-                if (Math.abs(q - this._ext._cfg.grain) >= 0.005)
-                    this._settings.set_double('grain', q);
-            }
-        );
         this._scaleCtrl = this._addSlider(
             T('GPU quality', 'Qualité GPU'), 0.5, 1.0, 0.75,
             v => `${Math.round(v * 20) * 5} %`,
@@ -689,7 +662,6 @@ class LavisIndicator extends PanelMenu.Button {
             this._settings.set_double('speed', 1.2);
             this._settings.set_double('zoom', 1.0);
             this._settings.set_double('airiness', 0.5);
-            this._settings.set_double('grain', 0.15);
             this._settings.set_double('render-scale', 0.75);
             this._settings.set_int('fps', 30);
             this._settings.set_double('orbit-tilt', 26.0);
@@ -870,7 +842,6 @@ class LavisIndicator extends PanelMenu.Button {
             this._orbitRollCtrl.item.visible = isOrbit;
             this._orbitDepthCtrl.item.visible = isOrbit;
             this._orbitSpreadCtrl.item.visible = isOrbit;
-            this._grainCtrl.setValue(cfg.grain);
             this._scaleCtrl.setValue(cfg.renderScale);
             this._fpsCtrl.setValue(fpsToIndex(cfg.fps));
         } finally {
@@ -1084,7 +1055,6 @@ export default class LavisAquarelleLiveExtension extends Extension {
             speed: s.get_double('speed'),
             zoom: s.get_double('zoom'),
             airiness: s.get_double('airiness'),
-            grain: s.get_double('grain'),
             fps: s.get_int('fps'),
             renderScale: s.get_double('render-scale'),
             syncStatic: s.get_boolean('sync-static'),
@@ -1108,7 +1078,6 @@ export default class LavisAquarelleLiveExtension extends Extension {
         case 'speed': this._cfg.speed = s.get_double('speed'); break;
         case 'zoom': this._cfg.zoom = s.get_double('zoom'); break;
         case 'airiness': this._cfg.airiness = s.get_double('airiness'); break;
-        case 'grain': this._cfg.grain = s.get_double('grain'); break;
         case 'fps': this._cfg.fps = s.get_int('fps'); break;
         case 'render-scale': this._cfg.renderScale = s.get_double('render-scale'); break;
         case 'sync-static': this._cfg.syncStatic = s.get_boolean('sync-static'); break;
@@ -1324,23 +1293,23 @@ export default class LavisAquarelleLiveExtension extends Extension {
                 if (item.isOrbit && orbitState) {
                     item.content.updateOrbit(
                         item.aspect, this._currentDark,
-                        cfg.palette, cfg.zoom, cfg.grain, orbitState
+                        cfg.palette, cfg.zoom, orbitState
                     );
                 } else if (!item.isOrbit && driftFlat) {
                     item.content.updateParallax(
                         driftFlat, item.aspect, this._currentDark,
-                        cfg.palette, cfg.zoom, cfg.airiness, cfg.grain
+                        cfg.palette, cfg.zoom, cfg.airiness
                     );
                 }
             } else if (item.isOrbit && orbitState) {
                 item.effect.updateUniforms(
                     item.aspect, this._currentDark,
-                    cfg.palette, cfg.zoom, cfg.grain, orbitState
+                    cfg.palette, cfg.zoom, orbitState
                 );
             } else if (!item.isOrbit && driftFlat) {
                 item.effect.updateUniforms(
                     driftFlat, item.aspect, this._currentDark,
-                    cfg.palette, cfg.zoom, cfg.airiness, cfg.grain
+                    cfg.palette, cfg.zoom, cfg.airiness
                 );
             }
         }

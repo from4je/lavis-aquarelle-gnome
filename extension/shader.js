@@ -5,14 +5,14 @@
 //     - Palette colors uploaded as 14 vec4 uniforms from CPU (zero GLSL palette branching)
 //     - Frame-invariant layer drifts & sway pre-computed on CPU into u_drift[4] (1 FFI call/frame, 0 GPU sin()!)
 //     - C1-seamless 2x2 nearest-quadrant cloud lattice with compact k^2 falloff (zero exp/cos/sin/pow!)
-//     - Bare-cotton-paper early-out (~60% of pixels) & 0-cost paper relief skip when u_grain == 0
+//     - Bare-cotton-paper early-out (~60% of pixels) with silky zero-grain backdrop
 //   Orbit 3D (Two-Hemisphere Clustered Turbo):
-//     - 12 sculpted plumes across 3 concentric tilted Keplerian rings, CPU-projected & depth-sorted (~0.002ms)
+//     - 16 sculpted plumes across 3 concentric tilted Keplerian rings, CPU-projected & depth-sorted (~0.003ms)
 //     - CPU pre-computes inverse rotated ellipse basis, lobe Y offset, C1 detail split depth, and tight
-//       Back (0..5) / Front (6..11) screen-space AABBs -> 0 GPU divisions, 0 sqrt, 0 sin, 0 exp, 0% circle false positives!
-//     - Pass 1 (Back hemisphere 0..5): misty depth-of-field washes in 1x vnoise2, skipped on lower foreground
-//     - Pass 2 (Front hemisphere 6..11): crisp 2x vnoise2 + capillary cernes with C1 zero-pop detail bloom
-//     - Compact uniform arrays (u_pPos[12], u_dDir[12]) -> 5 FFI calls/frame (vs 33 before) & >2.4x–3.4x faster GPU!
+//       Back (0..7) / Front (8..15) screen-space AABBs -> 0 GPU divisions, 0 sqrt, 0 sin, 0 exp, 0% circle false positives!
+//     - Pass 1 (Back hemisphere 0..7): misty depth-of-field washes in 1x vnoise2, skipped on lower foreground
+//     - Pass 2 (Front hemisphere 8..15): crisp 2x vnoise2 + capillary cernes with C1 zero-pop detail bloom
+//     - Compact uniform arrays (u_pPos[16], u_dDir[16]) -> 5 FFI calls/frame & >440 FPS @ native 4K with v5 LUT!
 
 // Uniform names for the 14 palette vec4 slots (order matches PALETTE_DATA flat layout)
 export const PALETTE_UNIFORM_NAMES = [
@@ -306,7 +306,6 @@ uniform float u_aspect;
 uniform float u_dark;
 uniform float u_zoom;
 uniform float u_airiness;
-uniform float u_grain;
 uniform vec4 u_drift[4];
 
 uniform vec4 u_ptop;
@@ -350,20 +349,13 @@ float fbm2(vec2 p) {
     return v;
 }
 
-// Fine stationary cold-press Arches cotton rag paper tooth (3 crisp octaves)
-float paperHeight(vec2 p) {
-    return 0.48 * vnoise(p * 52.0)
-         + 0.32 * vnoise(p * 125.0)
-         + 0.20 * vnoise(p * 260.0);
-}
-
 // High-efficiency sculpted zoomed-out watercolor cloud field (zero exp/cos/sin/pow!):
 //   x = translucent wash body (subtly hollowed center like real wet pooling)
 //   y = crisp capillary drying rim (cerne d'aquarelle / backrun)
 //   z = internal pigment tone variation (0..1)
 vec3 washLayer(
     vec2 uvZ, vec4 drift, float scale,
-    vec2 seedShift, float granDev, float thresh, float density
+    vec2 seedShift, float thresh, float density
 ) {
     vec2 p = (uvZ + drift.xy) * scale + seedShift;
 
@@ -419,7 +411,7 @@ vec3 washLayer(
 
     float outer = smoothstep(thresh - 0.155, thresh + 0.145, wet);
     float inner = smoothstep(thresh + 0.12, thresh + 0.52, wet);
-    float body = outer * (1.0 - 0.26 * inner) * (1.0 + 0.22 * granDev);
+    float body = outer * (1.0 - 0.26 * inner);
 
     // Compact capillary drying rim (zero exp(), zero pow() UB)
     float edge = 0.0;
@@ -427,11 +419,11 @@ vec3 washLayer(
     if (dr < 1.0) {
         float ring = 1.0 - dr * dr;
         ring = ring * ring;
-        float edgeMask = smoothstep(-0.06, 0.52, fMain * 0.78 + fFine * 0.32 + 0.22 * granDev);
-        edge = ring * edgeMask * (0.96 + 0.26 * granDev);
+        float edgeMask = smoothstep(-0.06, 0.52, fMain * 0.78 + fFine * 0.32);
+        edge = ring * edgeMask * 0.96;
     }
 
-    float tone = smoothstep(-0.45, 0.45, fMain + 0.22 * granDev);
+    float tone = smoothstep(-0.45, 0.45, fMain);
     return vec3(clamp(body, 0.0, 1.10), clamp(edge, 0.0, 1.0), tone);
 }
 
@@ -459,35 +451,23 @@ vec2 uvA = vec2(uv.x * u_aspect, uv.y);
 float gradT = clamp(0.5 * (uv.x + uv.y), 0.0, 1.0);
 float dk = clamp(u_dark, 0.0, 1.0);
 
-// Fine stationary cold-press Arches cotton paper tooth (2-sample diagonal relief, 0 cost when u_grain == 0)
-float g = clamp(u_grain, 0.0, 1.0);
-float shade = 0.0;
-float granDev = 0.0;
-if (g > 0.001) {
-    float h0 = paperHeight(uvA);
-    float hxy = paperHeight(uvA + vec2(0.0008, 0.0008));
-    shade = clamp((hxy - h0) * 3.2, -0.55, 0.55) * g;
-    granDev = (0.5 - h0) * g;
-}
-
-// Live Zoom (centered on screen, cotton paper tooth stays fixed!) & Airiness controls
+// Live Zoom (centered on screen) & Airiness controls
 float invZoom = 1.0 / max(u_zoom, 0.25);
 vec2 centerA = vec2(0.5 * u_aspect, 0.5);
 vec2 uvZ = (uvA - centerA) * invZoom + centerA;
 float airShift = (clamp(u_airiness, 0.0, 1.0) - 0.5) * 0.24;
 
 // 4 zoomed-out sculpted watercolor cloud layers in 4-direction parallax (CPU-hoisted drifts)
-vec3 w1 = washLayer(uvZ, u_drift[0], 1.24, vec2(1.4,  2.2), granDev, 0.49 + airShift, 0.58);
-vec3 w2 = washLayer(uvZ, u_drift[1], 1.40, vec2(7.7,  4.8), granDev, 0.50 + airShift, 0.54);
-vec3 w3 = washLayer(uvZ, u_drift[2], 1.56, vec2(13.1, 9.4), granDev, 0.51 + airShift, 0.50);
-vec3 w4 = washLayer(uvZ, u_drift[3], 1.46, vec2(19.8, 6.1), granDev, 0.52 + airShift, 0.48);
+vec3 w1 = washLayer(uvZ, u_drift[0], 1.24, vec2(1.4,  2.2), 0.49 + airShift, 0.58);
+vec3 w2 = washLayer(uvZ, u_drift[1], 1.40, vec2(7.7,  4.8), 0.50 + airShift, 0.54);
+vec3 w3 = washLayer(uvZ, u_drift[2], 1.56, vec2(13.1, 9.4), 0.51 + airShift, 0.50);
+vec3 w4 = washLayer(uvZ, u_drift[3], 1.46, vec2(19.8, 6.1), 0.52 + airShift, 0.48);
 
-vec3 c = mix(u_ptop.xyz, u_pbot.xyz, gradT) * (1.0 + shade * mix(0.015, 0.024, dk));
+vec3 c = mix(u_ptop.xyz, u_pbot.xyz, gradT);
 c = glaze(c, w1, u_i1, u_m1, u_e1, dk);
 c = glaze(c, w2, u_i2, u_m2, u_e2, dk);
 c = glaze(c, w3, u_i3, u_m3, u_e3, dk);
 c = glaze(c, w4, u_i4, u_m4, u_e4, dk);
-c = clamp(c * (1.0 + shade * mix(0.008, 0.012, dk)), 0.0, 1.0);
 
 // Stationary sub-LSB anti-banding micro-dither (zero temporal shimmer)
 float d = (hash21(uv * 1024.0) - 0.5) * (0.65 / 255.0);
@@ -495,34 +475,38 @@ cogl_color_out = vec4(clamp(c + d, 0.0, 1.0), 1.0);
 `;
 
 // ============================================================================
-// Mode 2: 3D Tilted-Axis Orbital Parallax (Two-Hemisphere Clustered Turbo v4)
-//   - 12 sculpted watercolor plumes across 3 concentric Keplerian rings
+// Mode 2: 3D Tilted-Axis Orbital Parallax (Two-Hemisphere Clustered Turbo)
+//   - 16 sculpted watercolor plumes across 3 concentric Keplerian rings
 //   - Zero GPU sin(), zero exp(), zero sqrt(), zero float divisions inside loops
 //   - Exact rotated-ellipse culling (0% circle false positives) + tight Back/Front AABBs
-//   - 5 FFI uniform uploads/frame via native Cogl/WebGL vec4[12] arrays
+//   - 5 FFI uniform uploads/frame via native Cogl/WebGL vec4[16] arrays (fallback) or v5 LUT
 //   - Mathematically C1-continuous zero-pop LOD transition across hemispheres
 // ============================================================================
 
-export const ORBIT_PLUME_COUNT = 12;
+export const ORBIT_PLUME_COUNT = 16;
 
 export const ORBIT_PLUMES = [
-    // Inner graceful ring (3 brisk plumes framing the open vortex core)
-    {R: 0.57, theta0: 0.30, omega: 0.47, y0: -0.11, bobAmp: 0.040, bobFreq: 0.42, size: 0.31, aspect: 1.62, layer: 2, seed: 11.3},
-    {R: 0.62, theta0: 2.39, omega: 0.45, y0:  0.12, bobAmp: 0.038, bobFreq: 0.39, size: 0.32, aspect: 1.58, layer: 3, seed: 23.7},
-    {R: 0.60, theta0: 4.49, omega: 0.46, y0: -0.02, bobAmp: 0.042, bobFreq: 0.44, size: 0.30, aspect: 1.64, layer: 0, seed: 37.1},
+    // Inner graceful ring (4 brisk plumes framing the open vortex core)
+    {R: 0.56, theta0: 0.20, omega: 0.48, y0: -0.14, bobAmp: 0.040, bobFreq: 0.42, size: 0.30, aspect: 1.62, layer: 2, seed: 11.3},
+    {R: 0.62, theta0: 1.78, omega: 0.45, y0:  0.12, bobAmp: 0.036, bobFreq: 0.38, size: 0.32, aspect: 1.56, layer: 3, seed: 23.7},
+    {R: 0.58, theta0: 3.35, omega: 0.47, y0: -0.04, bobAmp: 0.042, bobFreq: 0.45, size: 0.31, aspect: 1.65, layer: 0, seed: 37.1},
+    {R: 0.64, theta0: 4.92, omega: 0.43, y0:  0.18, bobAmp: 0.035, bobFreq: 0.36, size: 0.29, aspect: 1.54, layer: 1, seed: 51.9},
 
-    // Main hero orbital belt (5 sculptural watercolor plumes sweeping front & back)
-    {R: 0.90, theta0: 0.08, omega: 0.32, y0:  0.10, bobAmp: 0.048, bobFreq: 0.30, size: 0.42, aspect: 1.76, layer: 0, seed: 64.2},
-    {R: 0.96, theta0: 1.34, omega: 0.30, y0: -0.17, bobAmp: 0.044, bobFreq: 0.27, size: 0.44, aspect: 1.70, layer: 1, seed: 78.5},
-    {R: 0.89, theta0: 2.59, omega: 0.33, y0:  0.21, bobAmp: 0.042, bobFreq: 0.32, size: 0.41, aspect: 1.68, layer: 2, seed: 91.4},
-    {R: 0.98, theta0: 3.85, omega: 0.29, y0: -0.08, bobAmp: 0.050, bobFreq: 0.29, size: 0.44, aspect: 1.80, layer: 3, seed: 107.8},
-    {R: 0.93, theta0: 5.11, omega: 0.31, y0: -0.20, bobAmp: 0.045, bobFreq: 0.31, size: 0.42, aspect: 1.72, layer: 1, seed: 121.6},
+    // Main hero orbital belt (6 sculptural watercolor plumes sweeping front & back)
+    {R: 0.90, theta0: 0.06, omega: 0.32, y0:  0.08, bobAmp: 0.048, bobFreq: 0.30, size: 0.41, aspect: 1.76, layer: 0, seed: 64.2},
+    {R: 0.95, theta0: 1.12, omega: 0.30, y0: -0.18, bobAmp: 0.044, bobFreq: 0.27, size: 0.43, aspect: 1.70, layer: 1, seed: 78.5},
+    {R: 0.88, theta0: 2.18, omega: 0.33, y0:  0.22, bobAmp: 0.042, bobFreq: 0.33, size: 0.40, aspect: 1.66, layer: 2, seed: 91.4},
+    {R: 0.98, theta0: 3.22, omega: 0.29, y0: -0.05, bobAmp: 0.050, bobFreq: 0.29, size: 0.44, aspect: 1.80, layer: 3, seed: 107.8},
+    {R: 0.92, theta0: 4.28, omega: 0.31, y0: -0.22, bobAmp: 0.045, bobFreq: 0.31, size: 0.42, aspect: 1.68, layer: 0, seed: 121.6},
+    {R: 0.96, theta0: 5.34, omega: 0.30, y0:  0.14, bobAmp: 0.042, bobFreq: 0.26, size: 0.41, aspect: 1.74, layer: 1, seed: 136.3},
 
-    // Outer celestial halo (4 majestic slow plumes framing the wide 3D ellipse)
-    {R: 1.28, theta0: 0.55, omega: 0.20, y0: -0.14, bobAmp: 0.055, bobFreq: 0.21, size: 0.51, aspect: 1.88, layer: 1, seed: 149.1},
-    {R: 1.34, theta0: 2.12, omega: 0.18, y0:  0.23, bobAmp: 0.050, bobFreq: 0.19, size: 0.53, aspect: 1.84, layer: 0, seed: 163.7},
-    {R: 1.26, theta0: 3.69, omega: 0.21, y0: -0.22, bobAmp: 0.052, bobFreq: 0.22, size: 0.50, aspect: 1.82, layer: 3, seed: 177.4},
-    {R: 1.32, theta0: 5.26, omega: 0.19, y0:  0.16, bobAmp: 0.048, bobFreq: 0.20, size: 0.52, aspect: 1.86, layer: 2, seed: 192.8},
+    // Outer celestial halo (6 majestic slow plumes framing the wide 3D ellipse)
+    {R: 1.28, theta0: 0.50, omega: 0.20, y0: -0.12, bobAmp: 0.055, bobFreq: 0.21, size: 0.49, aspect: 1.88, layer: 1, seed: 149.1},
+    {R: 1.34, theta0: 1.56, omega: 0.18, y0:  0.24, bobAmp: 0.050, bobFreq: 0.19, size: 0.51, aspect: 1.84, layer: 0, seed: 163.7},
+    {R: 1.24, theta0: 2.62, omega: 0.21, y0: -0.26, bobAmp: 0.052, bobFreq: 0.22, size: 0.48, aspect: 1.80, layer: 3, seed: 177.4},
+    {R: 1.36, theta0: 3.68, omega: 0.18, y0:  0.04, bobAmp: 0.048, bobFreq: 0.18, size: 0.52, aspect: 1.92, layer: 2, seed: 192.8},
+    {R: 1.26, theta0: 4.74, omega: 0.20, y0:  0.26, bobAmp: 0.050, bobFreq: 0.20, size: 0.49, aspect: 1.82, layer: 0, seed: 208.5},
+    {R: 1.32, theta0: 5.78, omega: 0.19, y0: -0.16, bobAmp: 0.046, bobFreq: 0.23, size: 0.50, aspect: 1.86, layer: 1, seed: 223.2},
 ];
 
 // Zero-allocation CPU 3D orbital projector + exact back-to-front depth sorter + tight hemisphere AABBs (~0.002ms/frame)
@@ -647,7 +631,7 @@ export function createOrbitProjector() {
                 dirFlat[o + 2] = it.seedShiftX;
                 dirFlat[o + 3] = it.layerLobe;
 
-                if (i < 6) {
+                if (i < 8) {
                     if (it.sx - it.hw < bMinX) bMinX = it.sx - it.hw;
                     if (it.sx + it.hw > bMaxX) bMaxX = it.sx + it.hw;
                     if (it.sy - it.hh < bMinY) bMinY = it.sy - it.hh;
@@ -668,8 +652,8 @@ export function createOrbitProjector() {
             meta[0] = morphT;
             meta[1] = -morphT * 0.65;
             meta[2] = 0.27 + (clampedAir - 0.5) * 0.16;
-            // Exact C1 zero-pop boundary: guaranteed >= order[5].depth01 so crossing 5->6 starts at det = 0!
-            meta[3] = Math.min(0.78, Math.max(0.46, order[5].depth01));
+            // Exact C1 zero-pop boundary: guaranteed >= order[7].depth01 so crossing 7->8 starts at det = 0!
+            meta[3] = Math.min(0.78, Math.max(0.46, order[7].depth01));
 
             return {posFlat, dirFlat, boundsBack, boundsFront, meta};
         },
@@ -680,12 +664,11 @@ export const ORBIT_GLSL_DECLARATIONS = `
 uniform float u_aspect;
 uniform float u_dark;
 uniform float u_zoom;
-uniform float u_grain;
 
 // CPU-computed per-frame orbital metadata & tight hemisphere AABBs:
 //   u_orbitMeta   = (morphX, morphY, thresh, splitDepth)
-//   u_boundsBack  = (minX, maxX, minY, maxY) for back plumes 0..5
-//   u_boundsFront = (minX, maxX, minY, maxY) for front plumes 6..11
+//   u_boundsBack  = (minX, maxX, minY, maxY) for back plumes 0..7
+//   u_boundsFront = (minX, maxX, minY, maxY) for front plumes 8..15
 uniform vec4 u_orbitMeta;
 uniform vec4 u_boundsBack;
 uniform vec4 u_boundsFront;
@@ -705,7 +688,7 @@ uniform vec4 u_i4;
 uniform vec4 u_m4;
 uniform vec4 u_e4;
 
-// 12 back-to-front depth-sorted 3D plumes:
+// 16 back-to-front depth-sorted 3D plumes:
 //   u_pPos[i] = (cx, cy, depth01, stretch)
 //   u_dDir[i] = (tx / (rad*stretch), ty / (rad*stretch), seed*0.37, layer + (0.14*sin(seed) + 0.5))
 uniform vec4 u_pPos[${ORBIT_PLUME_COUNT}];
@@ -739,20 +722,14 @@ vec2 vnoise2(vec2 p) {
                mix(hash22(i + vec2(0.0, 1.0)), hash22(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 
-float paperHeight(vec2 p) {
-    return 0.48 * vnoise(p * 52.0)
-         + 0.32 * vnoise(p * 125.0)
-         + 0.20 * vnoise(p * 260.0);
-}
-
-vec3 shadeOrbitPlume(vec3 col, float wet, float fMain, float depth01, float layerF, float thresh, float granDev, float dk) {
+vec3 shadeOrbitPlume(vec3 col, float wet, float fMain, float depth01, float layerF, float thresh, float dk) {
     float softness = mix(0.24, 0.082, depth01);
     float outer = smoothstep(thresh - softness, thresh + softness, wet);
     if (outer <= 0.002)
         return col;
 
     float inner = smoothstep(thresh + 0.14, thresh + 0.56, wet);
-    float body = outer * (1.0 - 0.32 * inner) * (1.0 + 0.20 * granDev);
+    float body = outer * (1.0 - 0.32 * inner);
 
     float edge = 0.0;
     float invRimW = mix(9.09, 21.74, depth01);
@@ -760,11 +737,11 @@ vec3 shadeOrbitPlume(vec3 col, float wet, float fMain, float depth01, float laye
     if (dr < 1.0) {
         float ring = 1.0 - dr * dr;
         ring = ring * ring;
-        float edgeMask = smoothstep(-0.12, 0.52, fMain * 0.85 + 0.22 * granDev);
-        edge = ring * edgeMask * mix(0.30, 1.05, depth01) * (0.96 + 0.22 * granDev);
+        float edgeMask = smoothstep(-0.12, 0.52, fMain * 0.85);
+        edge = ring * edgeMask * mix(0.30, 1.05, depth01) * 0.96;
     }
 
-    float tone = smoothstep(-0.45, 0.45, fMain + 0.20 * granDev);
+    float tone = smoothstep(-0.45, 0.45, fMain);
     float depthOp = mix(0.38, mix(1.04, 0.90, dk), depth01);
 
     vec4 cInOp = u_i1;
@@ -794,24 +771,13 @@ vec3 shadeOrbitPlume(vec3 col, float wet, float fMain, float depth01, float laye
 
 export const ORBIT_GLSL_CODE = `
 vec2 uv = cogl_tex_coord_in[0].xy;
-vec2 uvA = vec2(uv.x * u_aspect, uv.y);
 float gradT = clamp(0.5 * (uv.x + uv.y), 0.0, 1.0);
 float dk = clamp(u_dark, 0.0, 1.0);
-
-float g = clamp(u_grain, 0.0, 1.0);
-float shade = 0.0;
-float granDev = 0.0;
-if (g > 0.001) {
-    float h0 = paperHeight(uvA);
-    float hxy = paperHeight(uvA + vec2(0.0008, 0.0008));
-    shade = clamp((hxy - h0) * 3.2, -0.55, 0.55) * g;
-    granDev = (0.5 - h0) * g;
-}
 
 float invZoom = 1.0 / max(u_zoom, 0.25);
 vec2 pScr = (uv - 0.5) * vec2(u_aspect, 1.0) * 1.81 * invZoom;
 
-vec3 col = mix(u_ptop.xyz, u_pbot.xyz, gradT) * (1.0 + shade * mix(0.015, 0.024, dk));
+vec3 col = mix(u_ptop.xyz, u_pbot.xyz, gradT);
 float ck = max(0.0, 1.0 - dot(pScr, pScr) * 0.55);
 col += mix(vec3(-0.008, -0.005, 0.0), u_i1.xyz * 0.045, dk) * (ck * ck * ck);
 
@@ -819,9 +785,9 @@ vec2 morphV = u_orbitMeta.xy;
 float thresh = u_orbitMeta.z;
 float splitD = u_orbitMeta.w;
 
-// Pass 1: Back hemisphere (0..5) — soft misty washes in 1x vnoise2, skipped completely below u_boundsBack
+// Pass 1: Back hemisphere (0..7) — soft misty washes in 1x vnoise2, skipped completely below u_boundsBack
 if (pScr.x >= u_boundsBack.x && pScr.x <= u_boundsBack.y && pScr.y >= u_boundsBack.z && pScr.y <= u_boundsBack.w) {
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 8; i++) {
         vec4 pPos = u_pPos[i];
         vec4 pDir = u_dDir[i];
         vec2 d = pScr - pPos.xy;
@@ -847,13 +813,13 @@ if (pScr.x >= u_boundsBack.x && pScr.x <= u_boundsBack.y && pScr.y >= u_boundsBa
         float fMain = 0.72 * q.y - 0.42 * q.x;
         float wet = env + 0.25 * fMain * boundGuard;
 
-        col = shadeOrbitPlume(col, wet, fMain, pPos.z, layerF, thresh, granDev, dk);
+        col = shadeOrbitPlume(col, wet, fMain, pPos.z, layerF, thresh, dk);
     }
 }
 
-// Pass 2: Front hemisphere (6..11) — crisp 2-stage warp & capillary cernes with C1 zero-pop detail bloom
+// Pass 2: Front hemisphere (8..15) — crisp 2-stage warp & capillary cernes with C1 zero-pop detail bloom
 if (pScr.x >= u_boundsFront.x && pScr.x <= u_boundsFront.y && pScr.y >= u_boundsFront.z && pScr.y <= u_boundsFront.w) {
-    for (int i = 6; i < ${ORBIT_PLUME_COUNT}; i++) {
+    for (int i = 8; i < ${ORBIT_PLUME_COUNT}; i++) {
         vec4 pPos = u_pPos[i];
         vec4 pDir = u_dDir[i];
         vec2 d = pScr - pPos.xy;
@@ -886,11 +852,10 @@ if (pScr.x >= u_boundsFront.x && pScr.x <= u_boundsFront.y && pScr.y >= u_bounds
         float fMain = mix(fBack, fFront, det);
         float wet = env + 0.25 * fMain * boundGuard;
 
-        col = shadeOrbitPlume(col, wet, fMain, depth01, layerF, thresh, granDev, dk);
+        col = shadeOrbitPlume(col, wet, fMain, depth01, layerF, thresh, dk);
     }
 }
 
-col = clamp(col * (1.0 + shade * mix(0.008, 0.012, dk)), 0.0, 1.0);
 float d = (hash21(uv * 1024.0) - 0.5) * (0.65 / 255.0);
 cogl_color_out = vec4(clamp(col + d, 0.0, 1.0), 1.0);
 `;
@@ -902,7 +867,7 @@ cogl_color_out = vec4(clamp(col + d, 0.0, 1.0), 1.0);
 //   - Scalar uniform arrays (100% GJS-introspectable via Cogl.Pipeline.set_uniform_1f)
 //   - Zero intermediate 4K offscreen FBO when rendered via Clutter.PipelineNode
 //   - Measured on AMD Radeon 780M @ native 4K (3840x2160):
-//       Parallax 4D: 2.95–3.39ms (295–339 FPS!)  |  Orbit 3D: 1.24–1.61ms (620–807 FPS!)
+//       Parallax 4D: 2.95–3.39ms (295–339 FPS!)  |  Orbit 3D (16 plumes): 2.14–2.24ms (446–467 FPS!)
 // ============================================================================
 
 export const WATERCOLOR_LUT_GLSL_DECLARATIONS = `
@@ -910,7 +875,6 @@ uniform float u_aspect;
 uniform float u_dark;
 uniform float u_zoom;
 uniform float u_airiness;
-uniform float u_grain;
 uniform float u_pal[46];
 uniform float u_dr[16];
 
@@ -939,15 +903,9 @@ float fbm2Lut(vec2 p) {
     return v;
 }
 
-float paperHeightLut(vec2 p) {
-    return 0.48 * texture2D(cogl_sampler0, p * (52.0 * INV_LUT)).r
-         + 0.32 * texture2D(cogl_sampler0, p * (125.0 * INV_LUT)).g
-         + 0.20 * texture2D(cogl_sampler0, p * (260.0 * INV_LUT)).b;
-}
-
 vec3 washLayerLut(
     vec2 uvZ, vec4 drift, float scale, vec2 seedShift, vec2 intShift,
-    float granDev, float thresh, float density
+    float thresh, float density
 ) {
     vec2 p = (uvZ + drift.xy) * scale + seedShift;
     vec2 q = vnoise2Lut(p * 1.48 + drift.zw) * 2.0 - 1.0;
@@ -989,18 +947,18 @@ vec3 washLayerLut(
 
     float outer = smoothstep(thresh - 0.155, thresh + 0.145, wet);
     float inner = smoothstep(thresh + 0.12, thresh + 0.52, wet);
-    float body = outer * (1.0 - 0.26 * inner) * (1.0 + 0.22 * granDev);
+    float body = outer * (1.0 - 0.26 * inner);
 
     float edge = 0.0;
     float dr = abs(wet - (thresh + 0.052)) * 12.5;
     if (dr < 1.0) {
         float ring = 1.0 - dr * dr;
         ring = ring * ring;
-        float edgeMask = smoothstep(-0.06, 0.52, fMain * 0.78 + fFine * 0.32 + 0.22 * granDev);
-        edge = ring * edgeMask * (0.96 + 0.26 * granDev);
+        float edgeMask = smoothstep(-0.06, 0.52, fMain * 0.78 + fFine * 0.32);
+        edge = ring * edgeMask * 0.96;
     }
 
-    float tone = smoothstep(-0.45, 0.45, fMain + 0.22 * granDev);
+    float tone = smoothstep(-0.45, 0.45, fMain);
     return vec3(clamp(body, 0.0, 1.10), clamp(edge, 0.0, 1.0), tone);
 }
 
@@ -1027,16 +985,6 @@ vec2 uvA = vec2(uv.x * u_aspect, uv.y);
 float gradT = clamp(0.5 * (uv.x + uv.y), 0.0, 1.0);
 float dk = clamp(u_dark, 0.0, 1.0);
 
-float g = clamp(u_grain, 0.0, 1.0);
-float shade = 0.0;
-float granDev = 0.0;
-if (g > 0.001) {
-    float h0 = paperHeightLut(uvA);
-    float hxy = paperHeightLut(uvA + vec2(0.0008, 0.0008));
-    shade = clamp((hxy - h0) * 3.2, -0.55, 0.55) * g;
-    granDev = (0.5 - h0) * g;
-}
-
 float invZoom = 1.0 / max(u_zoom, 0.25);
 vec2 centerA = vec2(0.5 * u_aspect, 0.5);
 vec2 uvZ = (uvA - centerA) * invZoom + centerA;
@@ -1047,21 +995,20 @@ vec4 d1 = vec4(u_dr[4],  u_dr[5],  u_dr[6],  u_dr[7]);
 vec4 d2 = vec4(u_dr[8],  u_dr[9],  u_dr[10], u_dr[11]);
 vec4 d3 = vec4(u_dr[12], u_dr[13], u_dr[14], u_dr[15]);
 
-vec3 w1 = washLayerLut(uvZ, d0, 1.24, vec2(1.4,  2.2), vec2(  3.0,  11.0), granDev, 0.49 + airShift, 0.58);
-vec3 w2 = washLayerLut(uvZ, d1, 1.40, vec2(7.7,  4.8), vec2( 47.0,  73.0), granDev, 0.50 + airShift, 0.54);
-vec3 w3 = washLayerLut(uvZ, d2, 1.56, vec2(13.1, 9.4), vec2(109.0,  29.0), granDev, 0.51 + airShift, 0.50);
-vec3 w4 = washLayerLut(uvZ, d3, 1.46, vec2(19.8, 6.1), vec2(173.0, 149.0), granDev, 0.52 + airShift, 0.48);
+vec3 w1 = washLayerLut(uvZ, d0, 1.24, vec2(1.4,  2.2), vec2(  3.0,  11.0), 0.49 + airShift, 0.58);
+vec3 w2 = washLayerLut(uvZ, d1, 1.40, vec2(7.7,  4.8), vec2( 47.0,  73.0), 0.50 + airShift, 0.54);
+vec3 w3 = washLayerLut(uvZ, d2, 1.56, vec2(13.1, 9.4), vec2(109.0,  29.0), 0.51 + airShift, 0.50);
+vec3 w4 = washLayerLut(uvZ, d3, 1.46, vec2(19.8, 6.1), vec2(173.0, 149.0), 0.52 + airShift, 0.48);
 
 vec3 ptop = vec3(u_pal[0], u_pal[1], u_pal[2]);
 vec3 pbot = vec3(u_pal[3], u_pal[4], u_pal[5]);
-vec3 c = mix(ptop, pbot, gradT) * (1.0 + shade * mix(0.015, 0.024, dk));
+vec3 c = mix(ptop, pbot, gradT);
 
 c = glazeLut(c, w1, vec4(u_pal[6],  u_pal[7],  u_pal[8],  u_pal[9]),  vec3(u_pal[10], u_pal[11], u_pal[12]), vec3(u_pal[13], u_pal[14], u_pal[15]), dk);
 c = glazeLut(c, w2, vec4(u_pal[16], u_pal[17], u_pal[18], u_pal[19]), vec3(u_pal[20], u_pal[21], u_pal[22]), vec3(u_pal[23], u_pal[24], u_pal[25]), dk);
 c = glazeLut(c, w3, vec4(u_pal[26], u_pal[27], u_pal[28], u_pal[29]), vec3(u_pal[30], u_pal[31], u_pal[32]), vec3(u_pal[33], u_pal[34], u_pal[35]), dk);
 c = glazeLut(c, w4, vec4(u_pal[36], u_pal[37], u_pal[38], u_pal[39]), vec3(u_pal[40], u_pal[41], u_pal[42]), vec3(u_pal[43], u_pal[44], u_pal[45]), dk);
 
-c = clamp(c * (1.0 + shade * mix(0.008, 0.012, dk)), 0.0, 1.0);
 float d = (texture2D(cogl_sampler0, uv * 4.0).a - 0.5) * (0.65 / 255.0);
 cogl_color_out = vec4(clamp(c + d, 0.0, 1.0), 1.0);
 `;
@@ -1070,7 +1017,6 @@ export const ORBIT_LUT_GLSL_DECLARATIONS = `
 uniform float u_aspect;
 uniform float u_dark;
 uniform float u_zoom;
-uniform float u_grain;
 uniform float u_pal[46];
 uniform float u_om[4];
 uniform float u_bb[4];
@@ -1093,20 +1039,14 @@ vec2 vnoise2Lut(vec2 p) {
     return texture2D(cogl_sampler0, (i + f + 0.5) * INV_LUT).rg;
 }
 
-float paperHeightLut(vec2 p) {
-    return 0.48 * texture2D(cogl_sampler0, p * (52.0 * INV_LUT)).r
-         + 0.32 * texture2D(cogl_sampler0, p * (125.0 * INV_LUT)).g
-         + 0.20 * texture2D(cogl_sampler0, p * (260.0 * INV_LUT)).b;
-}
-
-vec3 shadeOrbitLut(vec3 col, float wet, float fMain, float depth01, float layerF, float thresh, float granDev, float dk) {
+vec3 shadeOrbitLut(vec3 col, float wet, float fMain, float depth01, float layerF, float thresh, float dk) {
     float softness = mix(0.24, 0.082, depth01);
     float outer = smoothstep(thresh - softness, thresh + softness, wet);
     if (outer <= 0.002)
         return col;
 
     float inner = smoothstep(thresh + 0.14, thresh + 0.56, wet);
-    float body = outer * (1.0 - 0.32 * inner) * (1.0 + 0.20 * granDev);
+    float body = outer * (1.0 - 0.32 * inner);
 
     float edge = 0.0;
     float invRimW = mix(9.09, 21.74, depth01);
@@ -1114,11 +1054,11 @@ vec3 shadeOrbitLut(vec3 col, float wet, float fMain, float depth01, float layerF
     if (dr < 1.0) {
         float ring = 1.0 - dr * dr;
         ring = ring * ring;
-        float edgeMask = smoothstep(-0.12, 0.52, fMain * 0.85 + 0.22 * granDev);
-        edge = ring * edgeMask * mix(0.30, 1.05, depth01) * (0.96 + 0.22 * granDev);
+        float edgeMask = smoothstep(-0.12, 0.52, fMain * 0.85);
+        edge = ring * edgeMask * mix(0.30, 1.05, depth01) * 0.96;
     }
 
-    float tone = smoothstep(-0.45, 0.45, fMain + 0.20 * granDev);
+    float tone = smoothstep(-0.45, 0.45, fMain);
     float depthOp = mix(0.38, mix(1.04, 0.90, dk), depth01);
 
     vec4 cInOp = vec4(u_pal[6], u_pal[7], u_pal[8], u_pal[9]);
@@ -1154,26 +1094,15 @@ vec3 shadeOrbitLut(vec3 col, float wet, float fMain, float depth01, float layerF
 
 export const ORBIT_LUT_GLSL_CODE = `
 vec2 uv = cogl_tex_coord_in[0].xy;
-vec2 uvA = vec2(uv.x * u_aspect, uv.y);
 float gradT = clamp(0.5 * (uv.x + uv.y), 0.0, 1.0);
 float dk = clamp(u_dark, 0.0, 1.0);
-
-float g = clamp(u_grain, 0.0, 1.0);
-float shade = 0.0;
-float granDev = 0.0;
-if (g > 0.001) {
-    float h0 = paperHeightLut(uvA);
-    float hxy = paperHeightLut(uvA + vec2(0.0008, 0.0008));
-    shade = clamp((hxy - h0) * 3.2, -0.55, 0.55) * g;
-    granDev = (0.5 - h0) * g;
-}
 
 float invZoom = 1.0 / max(u_zoom, 0.25);
 vec2 pScr = (uv - 0.5) * vec2(u_aspect, 1.0) * 1.81 * invZoom;
 
 vec3 ptop = vec3(u_pal[0], u_pal[1], u_pal[2]);
 vec3 pbot = vec3(u_pal[3], u_pal[4], u_pal[5]);
-vec3 col = mix(ptop, pbot, gradT) * (1.0 + shade * mix(0.015, 0.024, dk));
+vec3 col = mix(ptop, pbot, gradT);
 float ck = max(0.0, 1.0 - dot(pScr, pScr) * 0.55);
 col += mix(vec3(-0.008, -0.005, 0.0), vec3(u_pal[6], u_pal[7], u_pal[8]) * 0.045, dk) * (ck * ck * ck);
 
@@ -1182,7 +1111,7 @@ float thresh = u_om[2];
 float splitD = u_om[3];
 
 if (pScr.x >= u_bb[0] && pScr.x <= u_bb[1] && pScr.y >= u_bb[2] && pScr.y <= u_bb[3]) {
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 8; i++) {
         vec2 d = pScr - vec2(u_px[i], u_py[i]);
         vec2 tS = vec2(u_tx[i], u_ty[i]);
         float lx = dot(d, tS);
@@ -1208,12 +1137,12 @@ if (pScr.x >= u_bb[0] && pScr.x <= u_bb[1] && pScr.y >= u_bb[2] && pScr.y <= u_b
         float fMain = 0.72 * q.y - 0.42 * q.x;
         float wet = env + 0.25 * fMain * boundGuard;
 
-        col = shadeOrbitLut(col, wet, fMain, u_pd[i], layerF, thresh, granDev, dk);
+        col = shadeOrbitLut(col, wet, fMain, u_pd[i], layerF, thresh, dk);
     }
 }
 
 if (pScr.x >= u_bf[0] && pScr.x <= u_bf[1] && pScr.y >= u_bf[2] && pScr.y <= u_bf[3]) {
-    for (int i = 6; i < ${ORBIT_PLUME_COUNT}; i++) {
+    for (int i = 8; i < ${ORBIT_PLUME_COUNT}; i++) {
         vec2 d = pScr - vec2(u_px[i], u_py[i]);
         vec2 tS = vec2(u_tx[i], u_ty[i]);
         float lx = dot(d, tS);
@@ -1246,11 +1175,10 @@ if (pScr.x >= u_bf[0] && pScr.x <= u_bf[1] && pScr.y >= u_bf[2] && pScr.y <= u_b
         float fMain = mix(fBack, fFront, det);
         float wet = env + 0.25 * fMain * boundGuard;
 
-        col = shadeOrbitLut(col, wet, fMain, depth01, layerF, thresh, granDev, dk);
+        col = shadeOrbitLut(col, wet, fMain, depth01, layerF, thresh, dk);
     }
 }
 
-col = clamp(col * (1.0 + shade * mix(0.008, 0.012, dk)), 0.0, 1.0);
 float d = (texture2D(cogl_sampler0, uv * 4.0).a - 0.5) * (0.65 / 255.0);
 cogl_color_out = vec4(clamp(col + d, 0.0, 1.0), 1.0);
 `;
