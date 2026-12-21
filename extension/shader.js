@@ -457,11 +457,11 @@ vec2 centerA = vec2(0.5 * u_aspect, 0.5);
 vec2 uvZ = (uvA - centerA) * invZoom + centerA;
 float airShift = (clamp(u_airiness, 0.0, 1.0) - 0.5) * 0.24;
 
-// 4 zoomed-out sculpted watercolor cloud layers in 4-direction parallax (CPU-hoisted drifts)
-vec3 w1 = washLayer(uvZ, u_drift[0], 1.24, vec2(1.4,  2.2), 0.49 + airShift, 0.58);
-vec3 w2 = washLayer(uvZ, u_drift[1], 1.40, vec2(7.7,  4.8), 0.50 + airShift, 0.54);
-vec3 w3 = washLayer(uvZ, u_drift[2], 1.56, vec2(13.1, 9.4), 0.51 + airShift, 0.50);
-vec3 w4 = washLayer(uvZ, u_drift[3], 1.46, vec2(19.8, 6.1), 0.52 + airShift, 0.48);
+// 4 zoomed-out sculpted watercolor cloud layers in 4-direction parallax (~16 visible blobs @ zoom=1.0)
+vec3 w1 = washLayer(uvZ, u_drift[0], 1.72, vec2(1.4,  2.2), 0.50 + airShift, 0.66);
+vec3 w2 = washLayer(uvZ, u_drift[1], 1.94, vec2(7.7,  4.8), 0.51 + airShift, 0.62);
+vec3 w3 = washLayer(uvZ, u_drift[2], 2.18, vec2(13.1, 9.4), 0.52 + airShift, 0.58);
+vec3 w4 = washLayer(uvZ, u_drift[3], 2.04, vec2(19.8, 6.1), 0.53 + airShift, 0.56);
 
 vec3 c = mix(u_ptop.xyz, u_pbot.xyz, gradT);
 c = glaze(c, w1, u_i1, u_m1, u_e1, dk);
@@ -995,10 +995,10 @@ vec4 d1 = vec4(u_dr[4],  u_dr[5],  u_dr[6],  u_dr[7]);
 vec4 d2 = vec4(u_dr[8],  u_dr[9],  u_dr[10], u_dr[11]);
 vec4 d3 = vec4(u_dr[12], u_dr[13], u_dr[14], u_dr[15]);
 
-vec3 w1 = washLayerLut(uvZ, d0, 1.24, vec2(1.4,  2.2), vec2(  3.0,  11.0), 0.49 + airShift, 0.58);
-vec3 w2 = washLayerLut(uvZ, d1, 1.40, vec2(7.7,  4.8), vec2( 47.0,  73.0), 0.50 + airShift, 0.54);
-vec3 w3 = washLayerLut(uvZ, d2, 1.56, vec2(13.1, 9.4), vec2(109.0,  29.0), 0.51 + airShift, 0.50);
-vec3 w4 = washLayerLut(uvZ, d3, 1.46, vec2(19.8, 6.1), vec2(173.0, 149.0), 0.52 + airShift, 0.48);
+vec3 w1 = washLayerLut(uvZ, d0, 1.72, vec2(1.4,  2.2), vec2(  3.0,  11.0), 0.50 + airShift, 0.66);
+vec3 w2 = washLayerLut(uvZ, d1, 1.94, vec2(7.7,  4.8), vec2( 47.0,  73.0), 0.51 + airShift, 0.62);
+vec3 w3 = washLayerLut(uvZ, d2, 2.18, vec2(13.1, 9.4), vec2(109.0,  29.0), 0.52 + airShift, 0.58);
+vec3 w4 = washLayerLut(uvZ, d3, 2.04, vec2(19.8, 6.1), vec2(173.0, 149.0), 0.53 + airShift, 0.56);
 
 vec3 ptop = vec3(u_pal[0], u_pal[1], u_pal[2]);
 vec3 pbot = vec3(u_pal[3], u_pal[4], u_pal[5]);
